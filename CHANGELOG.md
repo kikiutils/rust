@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.0.1
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.0.0...v1.0.1)
+
+### 📖 Documentation
+
+- Drop section comments and compile-only logger examples ([d4ad298](https://github.com/kikiutils/rust/commit/d4ad298))
+- Update crate description ([03bd0ce](https://github.com/kikiutils/rust/commit/03bd0ce))
+
+### 🏡 Chore
+
+- Tighten lints, wrap comments and check feature combinations ([2ed98b5](https://github.com/kikiutils/rust/commit/2ed98b5))
+- Merge Windows fix script into fix.sh and tidy package includes ([136308c](https://github.com/kikiutils/rust/commit/136308c))
+- Refine crates.io categories and keywords ([693b600](https://github.com/kikiutils/rust/commit/693b600))
+
+### ✅ Tests
+
+- Drop redundant task manager clone in shutdown timeout test ([4ed5aae](https://github.com/kikiutils/rust/commit/4ed5aae))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.0.0
 
 [compare changes](https://github.com/kikiutils/rust/compare/v0.14.0...v1.0.0)
