@@ -156,10 +156,7 @@ fn shutdown_with_timeout_panics_before_cancelling_without_time_driver() {
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let manager = TaskManager::new();
     let token = manager.token();
-    let shutdown = runtime.spawn({
-        let manager = manager.clone();
-        async move { manager.shutdown_with_timeout(COMPLETION_TIMEOUT).await }
-    });
+    let shutdown = runtime.spawn(async move { manager.shutdown_with_timeout(COMPLETION_TIMEOUT).await });
 
     let panic = runtime.block_on(shutdown).unwrap_err().into_panic();
     let message = panic
