@@ -11,8 +11,21 @@ license = "MIT"
 readme = "./README.md"
 repository = "https://github.com/kikiutils/rust"
 
-categories = ["development-tools"]
-keywords = ["utils"]
+categories = [
+  "asynchronous",
+  "concurrency",
+  "development-tools::debugging",
+  "memory-management",
+  "os",
+]
+
+keywords = [
+  "allocator",
+  "graceful-shutdown",
+  "logging",
+  "tokio",
+  "tracing",
+]
 
 include = [
   "/LICENSE*",
