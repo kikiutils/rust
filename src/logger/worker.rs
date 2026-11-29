@@ -58,16 +58,12 @@ impl LoggerWorkerGuard {
             .context("failed to receive logger flush acknowledgement")
     }
 
-    #[expect(
-        clippy::let_underscore_must_use,
-        clippy::map_err_ignore,
-        reason = "A failed send means the worker already exited, and the panic hook has already reported the panic payload."
-    )]
     pub(super) fn shutdown(&mut self) -> anyhow::Result<()> {
         let Some(handle) = self.handle.take() else {
             return Ok(());
         };
 
+        // A failed send means the worker already exited; joining still reports a panic.
         let _ = self.sender.send(LoggerCommand::Shutdown);
         handle.join().map_err(|_| anyhow!("logger worker thread panicked"))
     }
@@ -96,7 +92,6 @@ impl DroppedNotifier {
         }
 
         let count = dropped - self.reported;
-        #[expect(clippy::let_underscore_must_use, reason = "Writing to a `String` cannot fail.")]
         let _ = writeln!(
             line,
             "  WARN {DROPPED_NOTICE_TARGET}: dropped {count} log events because the queue was full"
@@ -157,10 +152,6 @@ fn run_worker(
                 LoggerCommand::Flush(ack_sender) => {
                     dropped_notifier.report_and_flush(&mut sink);
                     unflushed = false;
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "The flush requester may have stopped waiting for the acknowledgement."
-                    )]
                     let _ = ack_sender.send(());
                 },
                 LoggerCommand::Shutdown => {

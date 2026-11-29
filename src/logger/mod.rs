@@ -184,10 +184,6 @@ pub struct LoggerGuard {
 impl Drop for LoggerGuard {
     fn drop(&mut self) {
         for worker in &mut self.workers {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "`Drop` cannot propagate errors; call `shutdown` to observe them."
-            )]
             let _ = worker.shutdown();
         }
     }

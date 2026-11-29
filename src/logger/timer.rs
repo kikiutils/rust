@@ -74,7 +74,6 @@ impl LoggerTimer {
 }
 
 impl FormatTime for LoggerTimer {
-    #[expect(clippy::map_err_ignore, reason = "`fmt::Error` cannot carry the underlying error.")]
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let unix_seconds = now.as_secs();

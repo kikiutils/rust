@@ -43,18 +43,10 @@ pub(super) struct ConsoleSink {
 
 impl LogSink for ConsoleSink {
     fn flush(&mut self) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "A log sink has nowhere to report its own write failures."
-        )]
         let _ = self.writer.flush();
     }
 
     fn write_event(&mut self, event: &[u8]) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "A log sink has nowhere to report its own write failures."
-        )]
         let _ = self.writer.write_all(event);
     }
 }
@@ -82,10 +74,6 @@ pub(super) struct FileSink {
 impl LogSink for FileSink {
     fn flush(&mut self) {
         for file in &mut self.files {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "A log sink has nowhere to report its own write failures."
-            )]
             let _ = file.flush();
         }
     }
@@ -131,10 +119,6 @@ impl FileSink {
             None => self.resolve_target(target),
         };
 
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "A log sink has nowhere to report its own write failures."
-        )]
         let _ = self.files[index].write_all(line);
     }
 
