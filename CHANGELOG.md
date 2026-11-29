@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.0.2
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.0.1...v1.0.2)
+
+### 💅 Refactors
+
+- **logger:** Replace rustc-hash with foldhash ([38b8529](https://github.com/kikiutils/rust/commit/38b8529))
+
+### 🏡 Chore
+
+- Refocus lints on correctness and enforce them in CI ([87fa40b](https://github.com/kikiutils/rust/commit/87fa40b))
+- Resolve dylint and clippy findings ([cfa4182](https://github.com/kikiutils/rust/commit/cfa4182))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.0.1
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.0.0...v1.0.1)
