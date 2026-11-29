@@ -10,7 +10,6 @@ use std::{
     },
 };
 
-use anyhow::Result;
 use pathkit::{
     Path,
     sync_fs_ops::SyncFsOps,
@@ -44,10 +43,18 @@ pub(super) struct ConsoleSink {
 
 impl LogSink for ConsoleSink {
     fn flush(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "A log sink has nowhere to report its own write failures."
+        )]
         let _ = self.writer.flush();
     }
 
     fn write_event(&mut self, event: &[u8]) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "A log sink has nowhere to report its own write failures."
+        )]
         let _ = self.writer.write_all(event);
     }
 }
@@ -75,6 +82,10 @@ pub(super) struct FileSink {
 impl LogSink for FileSink {
     fn flush(&mut self) {
         for file in &mut self.files {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "A log sink has nowhere to report its own write failures."
+            )]
             let _ = file.flush();
         }
     }
@@ -98,7 +109,7 @@ impl LogSink for FileSink {
 }
 
 impl FileSink {
-    pub(super) fn new(base_dir: Path) -> Result<Self> {
+    pub(super) fn new(base_dir: Path) -> anyhow::Result<Self> {
         base_dir.create_dir_all_sync()?;
         let fallback = open_file(&(&base_dir / format!("{FALLBACK_LOG_KEY}.log")))?;
 
@@ -120,6 +131,10 @@ impl FileSink {
             None => self.resolve_target(target),
         };
 
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "A log sink has nowhere to report its own write failures."
+        )]
         let _ = self.files[index].write_all(line);
     }
 
@@ -144,7 +159,7 @@ impl FileSink {
     }
 }
 
-fn open_file(path: &Path) -> Result<BufWriter<File>> {
+fn open_file(path: &Path) -> anyhow::Result<BufWriter<File>> {
     path.create_parent_dir_all_sync()?;
     let file = OpenOptions::new().create(true).append(true).open(path)?;
     Ok(BufWriter::new(file))
@@ -195,7 +210,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_sink_routes_events_by_target() -> Result<()> {
+    fn file_sink_routes_events_by_target() -> anyhow::Result<()> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let base_dir = path!(env::temp_dir()) / format!("kikiutils-logger-file-sink-{nanos}");
         let mut sink = FileSink::new(base_dir.clone())?;

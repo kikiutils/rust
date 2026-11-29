@@ -12,7 +12,6 @@ use std::{
 
 use anyhow::{
     Context,
-    Result,
     anyhow,
 };
 use tracing_subscriber::fmt::{
@@ -48,7 +47,7 @@ impl LoggerWorkerGuard {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    pub(super) fn flush(&self) -> Result<()> {
+    pub(super) fn flush(&self) -> anyhow::Result<()> {
         let (ack_sender, ack_receiver) = std::sync::mpsc::sync_channel(0);
         self.sender
             .send(LoggerCommand::Flush(ack_sender))
@@ -59,12 +58,16 @@ impl LoggerWorkerGuard {
             .context("failed to receive logger flush acknowledgement")
     }
 
-    pub(super) fn shutdown(&mut self) -> Result<()> {
+    #[expect(
+        clippy::let_underscore_must_use,
+        clippy::map_err_ignore,
+        reason = "A failed send means the worker already exited, and the panic hook has already reported the panic payload."
+    )]
+    pub(super) fn shutdown(&mut self) -> anyhow::Result<()> {
         let Some(handle) = self.handle.take() else {
             return Ok(());
         };
 
-        // A failed send means the worker already exited; joining still reports a panic.
         let _ = self.sender.send(LoggerCommand::Shutdown);
         handle.join().map_err(|_| anyhow!("logger worker thread panicked"))
     }
@@ -93,6 +96,7 @@ impl DroppedNotifier {
         }
 
         let count = dropped - self.reported;
+        #[expect(clippy::let_underscore_must_use, reason = "Writing to a `String` cannot fail.")]
         let _ = writeln!(
             line,
             "  WARN {DROPPED_NOTICE_TARGET}: dropped {count} log events because the queue was full"
@@ -108,7 +112,7 @@ pub(super) fn spawn_worker(
     sink: impl LogSink,
     options: LoggerQueueOptions,
     timer: LoggerTimer,
-) -> Result<(QueueMakeWriter, LoggerWorkerGuard)> {
+) -> anyhow::Result<(QueueMakeWriter, LoggerWorkerGuard)> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(options.capacity.get());
     let dropped = Arc::new(AtomicU64::new(0));
     let worker_dropped = Arc::clone(&dropped);
@@ -153,6 +157,10 @@ fn run_worker(
                 LoggerCommand::Flush(ack_sender) => {
                     dropped_notifier.report_and_flush(&mut sink);
                     unflushed = false;
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The flush requester may have stopped waiting for the acknowledgement."
+                    )]
                     let _ = ack_sender.send(());
                 },
                 LoggerCommand::Shutdown => {
@@ -201,7 +209,7 @@ mod tests {
         }
     }
 
-    fn run(receiver: &std::sync::mpsc::Receiver<LoggerCommand>, dropped: u64) -> Result<Vec<Option<String>>> {
+    fn run(receiver: &std::sync::mpsc::Receiver<LoggerCommand>, dropped: u64) -> anyhow::Result<Vec<Option<String>>> {
         let entries = Arc::new(std::sync::Mutex::new(Vec::new()));
         run_worker(
             receiver,
@@ -213,12 +221,15 @@ mod tests {
             },
         );
 
-        let entries = entries.lock().map_err(|_| anyhow!("recording sink lock poisoned"))?;
+        let entries = entries
+            .lock()
+            .map_err(|error| anyhow!("recording sink lock poisoned: {error}"))?;
+
         Ok(entries.clone())
     }
 
     #[test]
-    fn worker_reports_newly_dropped_events_once() -> Result<()> {
+    fn worker_reports_newly_dropped_events_once() -> anyhow::Result<()> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(4);
         let (ack_sender, ack_receiver) = std::sync::mpsc::sync_channel(4);
         sender.send(LoggerCommand::Flush(ack_sender.clone()))?;
@@ -244,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_flushes_a_batch_that_reaches_the_command_limit() -> Result<()> {
+    fn worker_flushes_a_batch_that_reaches_the_command_limit() -> anyhow::Result<()> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(MAX_BATCH_COMMANDS + 2);
         for _ in 0..=MAX_BATCH_COMMANDS {
             sender.send(LoggerCommand::Write(b"event\n".to_vec()))?;

@@ -74,6 +74,7 @@ impl LoggerTimer {
 }
 
 impl FormatTime for LoggerTimer {
+    #[expect(clippy::map_err_ignore, reason = "`fmt::Error` cannot carry the underlying error.")]
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let unix_seconds = now.as_secs();
@@ -113,11 +114,10 @@ struct SecondsCache {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Result;
 
     use super::*;
 
-    fn format(options: LoggerTimestampOptions) -> Result<String, fmt::Error> {
+    fn format(options: LoggerTimestampOptions) -> anyhow::Result<String, fmt::Error> {
         let mut output = String::new();
         LoggerTimer::new(options).format_time(&mut Writer::new(&mut output))?;
         Ok(output)
@@ -134,19 +134,19 @@ mod tests {
             })
     }
 
-    fn utc_seconds_now() -> Result<String, time::error::Format> {
+    fn utc_seconds_now() -> anyhow::Result<String, time::error::Format> {
         OffsetDateTime::now_utc().format(SECONDS_FORMAT)
     }
 
     #[test]
-    fn default_format_has_no_offset() -> Result<(), fmt::Error> {
+    fn default_format_has_no_offset() -> anyhow::Result<(), fmt::Error> {
         let output = format(LoggerTimestampOptions::default())?;
         assert!(has_shape(&output, "0000-00-00 00:00:00.000000"), "{output:?}");
         Ok(())
     }
 
     #[test]
-    fn utc_formats_with_and_without_offset() -> Result<(), Box<dyn std::error::Error>> {
+    fn utc_formats_with_and_without_offset() -> anyhow::Result<(), Box<dyn std::error::Error>> {
         let utc = LoggerTimestampOptions::default().with_time_zone(LoggerTimeZone::Utc);
         let before = utc_seconds_now()?;
         let plain = format(utc)?;

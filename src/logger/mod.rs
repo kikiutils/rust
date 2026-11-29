@@ -9,7 +9,6 @@ use std::{
 
 use anyhow::{
     Context,
-    Result,
     bail,
 };
 use tracing::{
@@ -185,6 +184,10 @@ pub struct LoggerGuard {
 impl Drop for LoggerGuard {
     fn drop(&mut self) {
         for worker in &mut self.workers {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "`Drop` cannot propagate errors; call `shutdown` to observe them."
+            )]
             let _ = worker.shutdown();
         }
     }
@@ -202,7 +205,7 @@ impl LoggerGuard {
     /// # Errors
     ///
     /// Fails if a worker thread has panicked.
-    pub fn flush(&self) -> Result<()> {
+    pub fn flush(&self) -> anyhow::Result<()> {
         for worker in &self.workers {
             worker.flush()?;
         }
@@ -214,7 +217,7 @@ impl LoggerGuard {
     ///
     /// Fails at the first worker thread that panicked; the remaining workers are still shut down when the
     /// guard drops.
-    pub fn shutdown(mut self) -> Result<()> {
+    pub fn shutdown(mut self) -> anyhow::Result<()> {
         for worker in &mut self.workers {
             worker.shutdown()?;
         }
@@ -236,7 +239,7 @@ impl LoggerGuard {
 /// Fails before spawning any worker when the queue capacity is above
 /// [`LoggerQueueOptions::MAX_CAPACITY`] or a filter is invalid, and fails when the file output cannot
 /// create its base directory or `_fallback.log`.
-pub fn build_logger<S>(options: LoggerInitOptions) -> Result<(BoxedLayer<S>, LoggerGuard)>
+pub fn build_logger<S>(options: LoggerInitOptions) -> anyhow::Result<(BoxedLayer<S>, LoggerGuard)>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
@@ -315,7 +318,7 @@ where
 /// Fails without creating directories or workers when a default subscriber is already set, either
 /// globally or scoped on the calling thread. Also fails when a `log` logger is already set; by then the file
 /// output may have created its directories, and the workers stop with the dropped guard.
-pub fn init_logger(options: LoggerInitOptions) -> Result<LoggerGuard> {
+pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
     // `tracing::dispatcher::has_been_set` also turns true after any scoped default has ended.
     if dispatcher::get_default(|dispatch| !dispatch.is::<NoSubscriber>()) {
         bail!("failed to initialize tracing subscriber: a default subscriber is already set");
@@ -329,12 +332,13 @@ pub fn init_logger(options: LoggerInitOptions) -> Result<LoggerGuard> {
         .with_max_level(subscriber.max_level_hint().unwrap_or(LevelFilter::TRACE).as_log())
         .init()
         .context("failed to initialize log bridge: a log logger is already set")?;
+
     tracing::subscriber::set_global_default(subscriber).context("failed to initialize tracing subscriber")?;
 
     Ok(logger_guard)
 }
 
-fn parse_filter(directives: &str, output: &str) -> Result<EnvFilter> {
+fn parse_filter(directives: &str, output: &str) -> anyhow::Result<EnvFilter> {
     EnvFilter::builder()
         .parse(directives)
         .with_context(|| format!("invalid {output} log filter: {directives}"))

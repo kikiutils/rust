@@ -95,15 +95,12 @@ impl Write for QueueWriter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::{
-        Result,
-        bail,
-    };
+    use anyhow::bail;
 
     use super::*;
 
     #[test]
-    fn drop_newest_counts_dropped_events_without_blocking() -> Result<()> {
+    fn drop_newest_counts_dropped_events_without_blocking() -> anyhow::Result<()> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let dropped = Arc::new(AtomicU64::new(0));
         let queue = QueueMakeWriter::new(sender, LoggerQueueFullPolicy::DropNewest, Arc::clone(&dropped));

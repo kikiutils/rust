@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use tokio::time::error::Elapsed;
 use tokio_util::{
     sync::CancellationToken,
@@ -133,7 +132,7 @@ impl TaskManager {
     /// # Panics
     ///
     /// Panics if the runtime has no time driver, before any task is cancelled.
-    pub async fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), Elapsed> {
+    pub async fn shutdown_with_timeout(&self, timeout: Duration) -> anyhow::Result<(), Elapsed> {
         // `timeout` arms its timer here, while `wait` only starts observing the tracker once polled,
         // after the cancel.
         let wait = tokio::time::timeout(timeout, self.wait());

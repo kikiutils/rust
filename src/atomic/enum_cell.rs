@@ -8,10 +8,7 @@ use std::{
     },
 };
 
-use anyhow::{
-    Result,
-    ensure,
-};
+use anyhow::ensure;
 
 /// `Into<u8>` and `TryFrom<u8>` must round-trip every value; otherwise every method that returns the
 /// stored value as `T`, including the error paths of [`ensure`](Self::ensure) and
@@ -62,7 +59,7 @@ impl<T: Copy + Into<u8> + TryFrom<u8>> AtomicEnumCell<T> {
         }
     }
 
-    pub fn ensure<M, F>(&self, expected: T, message: F) -> Result<()>
+    pub fn ensure<M, F>(&self, expected: T, message: F) -> anyhow::Result<()>
     where
         M: fmt::Debug + fmt::Display + Send + Sync + 'static,
         F: FnOnce(T) -> M,
@@ -84,7 +81,7 @@ impl<T: Copy + Into<u8> + TryFrom<u8>> AtomicEnumCell<T> {
         self.inner.store(value.into(), Ordering::SeqCst);
     }
 
-    pub fn try_transition(&self, from: T, to: T) -> Result<(), TransitionError<T>> {
+    pub fn try_transition(&self, from: T, to: T) -> anyhow::Result<(), TransitionError<T>> {
         self.inner
             .compare_exchange(from.into(), to.into(), Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| ())
@@ -98,7 +95,7 @@ impl<T: Copy + Into<u8> + TryFrom<u8>> AtomicEnumCell<T> {
     /// Atomically replaces the value with `f(current)` unless `f` returns `None`, returning
     /// `Ok(previous)` or `Err(current)`. `f` may run several times under contention, so it must be
     /// free of side effects.
-    pub fn try_update<F: FnMut(T) -> Option<T>>(&self, mut f: F) -> Result<T, T> {
+    pub fn try_update<F: FnMut(T) -> Option<T>>(&self, mut f: F) -> anyhow::Result<T, T> {
         self.inner
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |raw| {
                 f(Self::decode(raw)).map(Into::into)
@@ -120,8 +117,6 @@ impl<T: Copy + Into<u8> + TryFrom<u8>> AtomicEnumCell<T> {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Result;
-
     use super::{
         AtomicEnumCell,
         TransitionError,
@@ -147,7 +142,7 @@ mod tests {
     impl TryFrom<u8> for TestState {
         type Error = ();
 
-        fn try_from(value: u8) -> Result<Self, Self::Error> {
+        fn try_from(value: u8) -> anyhow::Result<Self, Self::Error> {
             match value {
                 0 => Ok(Self::Init),
                 1 => Ok(Self::Ready),

@@ -12,10 +12,7 @@ use std::{
     },
 };
 
-use anyhow::{
-    Context,
-    Result,
-};
+use anyhow::Context;
 use kikiutils::logger::{
     build_logger,
     init_logger,
@@ -45,7 +42,7 @@ use tracing_subscriber::{
 };
 
 #[test]
-fn init_logger_writes_filtered_events_to_target_files() -> Result<()> {
+fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
     let log_dir = unique_temp_dir();
     let invalid = init_logger(
         LoggerInitOptions::default()
@@ -148,7 +145,7 @@ fn init_logger_writes_filtered_events_to_target_files() -> Result<()> {
 }
 
 #[test]
-fn build_logger_rejects_oversized_queue_without_side_effects() -> Result<()> {
+fn build_logger_rejects_oversized_queue_without_side_effects() -> anyhow::Result<()> {
     let log_dir = unique_temp_dir();
     let capacity = NonZeroUsize::new(LoggerQueueOptions::MAX_CAPACITY + 1).context("capacity must be non-zero")?;
     let result = build_logger::<Registry>(
@@ -164,7 +161,7 @@ fn build_logger_rejects_oversized_queue_without_side_effects() -> Result<()> {
 }
 
 #[test]
-fn dropping_guard_flushes_and_later_events_do_not_block() -> Result<()> {
+fn dropping_guard_flushes_and_later_events_do_not_block() -> anyhow::Result<()> {
     let log_dir = unique_temp_dir();
     let (layer, logger_guard) = build_logger(
         LoggerInitOptions::default()

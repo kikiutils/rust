@@ -4,7 +4,6 @@ use std::{
 };
 
 use anyhow::{
-    Result,
     anyhow,
     bail,
 };
@@ -253,17 +252,17 @@ impl LoggerInitOptions {
     /// case-insensitive, and blank values count as unset.
     ///
     /// Filter directives are validated when the logger is built.
-    pub fn from_env() -> Result<Self> {
+    pub fn from_env() -> anyhow::Result<Self> {
         Self::from_env_with_default_filter(DEFAULT_FILTER)
     }
 
     /// Same as [`from_env`](Self::from_env), but every output uses `default_filter` instead of `info`
     /// when `RUST_LOG` is unset.
-    pub fn from_env_with_default_filter(default_filter: &str) -> Result<Self> {
+    pub fn from_env_with_default_filter(default_filter: &str) -> anyhow::Result<Self> {
         Self::from_lookup(|key| env::var(key).ok(), default_filter)
     }
 
-    fn from_lookup(lookup: impl Fn(&str) -> Option<String>, default_filter: &str) -> Result<Self> {
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>, default_filter: &str) -> anyhow::Result<Self> {
         let env = EnvReader(lookup);
         let default_filter = env.value(ENV_LOG_FILTER).unwrap_or_else(|| default_filter.to_owned());
         let console_output = if env.bool(ENV_LOGGER_CONSOLE_ENABLED, true)? {
@@ -358,11 +357,11 @@ impl LoggerTimestampOptions {
 struct EnvReader<F>(F);
 
 impl<F: Fn(&str) -> Option<String>> EnvReader<F> {
-    fn bool(&self, key: &str, default: bool) -> Result<bool> {
+    fn bool(&self, key: &str, default: bool) -> anyhow::Result<bool> {
         self.parse(key, "a boolean value", default, parse_bool)
     }
 
-    fn parse<T>(&self, key: &str, expected: &str, default: T, parse: fn(&str) -> Option<T>) -> Result<T> {
+    fn parse<T>(&self, key: &str, expected: &str, default: T, parse: fn(&str) -> Option<T>) -> anyhow::Result<T> {
         let Some(value) = self.value(key) else {
             return Ok(default);
         };
@@ -437,11 +436,14 @@ mod tests {
 
     use super::*;
 
-    fn from_pairs(pairs: &[(&str, &str)]) -> Result<LoggerInitOptions> {
+    fn from_pairs(pairs: &[(&str, &str)]) -> anyhow::Result<LoggerInitOptions> {
         from_pairs_with_default_filter(pairs, DEFAULT_FILTER)
     }
 
-    fn from_pairs_with_default_filter(pairs: &[(&str, &str)], default_filter: &str) -> Result<LoggerInitOptions> {
+    fn from_pairs_with_default_filter(
+        pairs: &[(&str, &str)],
+        default_filter: &str,
+    ) -> anyhow::Result<LoggerInitOptions> {
         LoggerInitOptions::from_lookup(
             |key| {
                 pairs
@@ -454,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn from_env_applies_filter_fallbacks() -> Result<()> {
+    fn from_env_applies_filter_fallbacks() -> anyhow::Result<()> {
         let options = from_pairs(&[
             (ENV_LOG_FILTER, "warn,app=debug"),
             (ENV_LOGGER_CONSOLE_STREAM, "stderr"),
@@ -508,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn from_env_parses_enum_aliases_and_defaults() -> Result<()> {
+    fn from_env_parses_enum_aliases_and_defaults() -> anyhow::Result<()> {
         for (value, expected) in [
             ("stdout", LoggerConsoleStream::Stdout),
             ("  StDoUt  ", LoggerConsoleStream::Stdout),
@@ -562,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn from_env_parses_toggles_and_queue_capacity() -> Result<()> {
+    fn from_env_parses_toggles_and_queue_capacity() -> anyhow::Result<()> {
         let options = from_pairs(&[(ENV_LOGGER_CONSOLE_ENABLED, "false")])?;
         assert!(options.console_output.is_none());
 
@@ -589,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn from_env_enables_file_output_when_dir_is_set() -> Result<()> {
+    fn from_env_enables_file_output_when_dir_is_set() -> anyhow::Result<()> {
         let options = from_pairs(&[(ENV_LOGGER_FILE_DIR, "env-logs")])?;
         assert_eq!(options.file_output.map(|file| file.base_dir), Some(path!("env-logs")));
 
