@@ -10,11 +10,11 @@ use std::{
     },
 };
 
+use foldhash::HashMap;
 use pathkit::{
     Path,
     sync_fs_ops::SyncFsOps,
 };
-use rustc_hash::FxHashMap;
 
 use super::options::LoggerConsoleStream;
 
@@ -75,8 +75,8 @@ impl ConsoleSink {
 pub(super) struct FileSink {
     base_dir: Path,
     files: Vec<BufWriter<File>>,
-    key_indexes: FxHashMap<String, usize>,
-    target_indexes: FxHashMap<Box<[u8]>, usize>,
+    key_indexes: HashMap<String, usize>,
+    target_indexes: HashMap<Box<[u8]>, usize>,
 }
 
 impl LogSink for FileSink {
@@ -114,14 +114,14 @@ impl FileSink {
         let fallback = open_file(&(&base_dir / format!("{FALLBACK_LOG_KEY}.log")))?;
 
         // A target named `_fallback` must share the fallback handle instead of opening the file twice.
-        let mut key_indexes = FxHashMap::default();
+        let mut key_indexes = HashMap::default();
         key_indexes.insert(FALLBACK_LOG_KEY.to_owned(), FALLBACK_FILE_INDEX);
 
         Ok(Self {
             base_dir,
             files: vec![fallback],
             key_indexes,
-            target_indexes: FxHashMap::default(),
+            target_indexes: HashMap::default(),
         })
     }
 
