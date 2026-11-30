@@ -1,6 +1,13 @@
 use std::{
     future::pending,
+    pin::pin,
     sync::Arc,
+    task::{
+        Context,
+        Wake,
+        Waker,
+    },
+    thread,
     time::Duration,
 };
 
@@ -22,21 +29,21 @@ async fn wait_returns_once_every_task_finished() {
 
     assert_eq!(manager.len(), 8);
 
-    let mut wait = Box::pin(manager.wait());
-    assert!(timeout(PENDING_PROBE, &mut wait).await.is_err());
+    let mut wait = pin!(manager.wait());
+    assert!(wait.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
 
     release.cancel();
-    wait.await;
+    timeout(COMPLETION_TIMEOUT, wait).await.unwrap();
 
     assert!(manager.is_empty());
 }
 
 #[tokio::test]
 async fn shutdown_cancels_tokens_and_waits_for_tasks_spawned_during_shutdown() {
-    let manager = Arc::new(TaskManager::new());
+    let manager = TaskManager::new();
     let child_cancelled = CancellationToken::new();
 
-    let spawning_manager = Arc::clone(&manager);
+    let spawning_manager = manager.clone();
     let reported_child_cancelled = child_cancelled.clone();
     manager.spawn_with_token(async move |cancel_token| {
         cancel_token.cancelled().await;
@@ -110,6 +117,37 @@ async fn clones_share_tasks_and_tokens() {
     manager.cancel();
     timeout(COMPLETION_TIMEOUT, task).await.unwrap().unwrap();
     assert!(clone.is_empty());
+}
+
+#[test]
+fn cancellation_waiter_can_query_the_manager_when_woken() {
+    struct CancellationObserver {
+        manager: TaskManager,
+        observed: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl Wake for CancellationObserver {
+        fn wake(self: Arc<Self>) {
+            self.observed.send(self.manager.is_cancelled()).unwrap();
+        }
+    }
+
+    let (observed, observation) = std::sync::mpsc::channel();
+    let cancel = thread::spawn(move || {
+        let manager = TaskManager::new();
+        let token = manager.token();
+        let waker = Waker::from(Arc::new(CancellationObserver {
+            manager: manager.clone(),
+            observed,
+        }));
+
+        let mut cancelled = pin!(token.cancelled());
+        assert!(cancelled.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        manager.cancel();
+    });
+
+    assert!(observation.recv_timeout(COMPLETION_TIMEOUT).unwrap());
+    cancel.join().unwrap();
 }
 
 #[tokio::test]

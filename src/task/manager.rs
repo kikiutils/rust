@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     future::Future,
     sync::{
         Arc,
@@ -41,13 +42,26 @@ impl ShutdownOutcome {
 ///
 /// Clones share the same tasks and tokens. Waiting from a task spawned by this manager never
 /// completes, because the manager waits for that task too.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TaskManager {
-    /// Never cancelled unless it is the parent passed to [`with_parent`](Self::with_parent); every root
-    /// is its child.
+    inner: Arc<TaskManagerInner>,
+}
+
+struct TaskManagerInner {
+    // Keep reopened roots linked to the original parent.
     base: CancellationToken,
-    root: Arc<std::sync::Mutex<CancellationToken>>,
+    root: std::sync::Mutex<CancellationToken>,
     tracker: TaskTracker,
+}
+
+impl fmt::Debug for TaskManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskManager")
+            .field("base", &self.inner.base)
+            .field("root", &self.inner.root)
+            .field("tracker", &self.inner.tracker)
+            .finish()
+    }
 }
 
 impl Default for TaskManager {
@@ -68,7 +82,9 @@ impl TaskManager {
     }
 
     pub fn cancel(&self) {
-        self.root().cancel();
+        // Cancellation can synchronously wake waiters that call back into the manager.
+        let root = self.root().clone();
+        root.cancel();
     }
 
     /// Waits until the manager is cancelled or the process receives a shutdown signal, and cancels it
@@ -98,6 +114,11 @@ impl TaskManager {
     /// On Windows, the system still ends the process a few seconds after
     /// [`CtrlClose`](crate::signal::ShutdownSignal::CtrlClose) or
     /// [`CtrlShutdown`](crate::signal::ShutdownSignal::CtrlShutdown), whatever `grace` is.
+    ///
+    /// # Panics
+    ///
+    /// The grace timeout requires Tokio's time driver. On Unix, listening for signals also requires
+    /// its I/O driver.
     #[cfg(feature = "signal")]
     pub async fn shutdown_on_signal(&self, grace: Duration) -> std::io::Result<ShutdownOutcome> {
         self.cancel_on_shutdown_signal().await?;
@@ -131,11 +152,11 @@ impl TaskManager {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tracker.is_empty()
+        self.inner.tracker.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.tracker.len()
+        self.inner.tracker.len()
     }
 
     /// Hands out fresh tokens again after [`cancel`](Self::cancel); does nothing if the root token is
@@ -144,7 +165,7 @@ impl TaskManager {
     pub fn reopen(&self) {
         let mut root = self.root();
         if root.is_cancelled() {
-            *root = self.base.child_token();
+            *root = self.inner.base.child_token();
         }
     }
 
@@ -173,7 +194,7 @@ impl TaskManager {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.tracker.spawn(future)
+        self.inner.tracker.spawn(future)
     }
 
     /// Like [`spawn_with_token`](Self::spawn_with_token), but cancels the manager once the task ends
@@ -212,7 +233,7 @@ impl TaskManager {
     /// Includes tasks spawned while waiting, but returns as soon as the manager is empty, even if a task
     /// is spawned right after.
     pub async fn wait(&self) {
-        self.tracker.wait().await;
+        self.inner.tracker.wait().await;
     }
 
     fn from_base(base: CancellationToken) -> Self {
@@ -222,14 +243,16 @@ impl TaskManager {
         tracker.close();
 
         Self {
-            base,
-            root: Arc::new(std::sync::Mutex::new(root)),
-            tracker,
+            inner: Arc::new(TaskManagerInner {
+                base,
+                root: std::sync::Mutex::new(root),
+                tracker,
+            }),
         }
     }
 
     fn root(&self) -> MutexGuard<'_, CancellationToken> {
         // The guarded token stays valid even if a holder panicked.
-        self.root.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner.root.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
