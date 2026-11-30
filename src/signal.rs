@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    future::poll_fn,
     io,
 };
 
@@ -45,6 +46,7 @@ impl fmt::Display for ShutdownSignal {
 ///
 /// On Unix, polling this future requires a Tokio runtime with its I/O driver enabled.
 pub async fn wait_for_shutdown_signal() -> io::Result<ShutdownSignal> {
+    // Poll registered listeners directly so the select does not store an extra receive future per listener.
     #[cfg(unix)]
     {
         use tokio::signal::unix::{
@@ -55,7 +57,7 @@ pub async fn wait_for_shutdown_signal() -> io::Result<ShutdownSignal> {
         let mut sigterm = signal(SignalKind::terminate())?;
         select! {
             result = ctrl_c() => result.map(|()| ShutdownSignal::Interrupt),
-            _ = sigterm.recv() => Ok(ShutdownSignal::Terminate),
+            _ = poll_fn(|cx| sigterm.poll_recv(cx)) => Ok(ShutdownSignal::Terminate),
         }
     }
 
@@ -72,9 +74,9 @@ pub async fn wait_for_shutdown_signal() -> io::Result<ShutdownSignal> {
         let mut ctrl_shutdown = ctrl_shutdown()?;
         select! {
             result = ctrl_c() => result.map(|()| ShutdownSignal::Interrupt),
-            _ = ctrl_break.recv() => Ok(ShutdownSignal::CtrlBreak),
-            _ = ctrl_close.recv() => Ok(ShutdownSignal::CtrlClose),
-            _ = ctrl_shutdown.recv() => Ok(ShutdownSignal::CtrlShutdown),
+            _ = poll_fn(|cx| ctrl_break.poll_recv(cx)) => Ok(ShutdownSignal::CtrlBreak),
+            _ = poll_fn(|cx| ctrl_close.poll_recv(cx)) => Ok(ShutdownSignal::CtrlClose),
+            _ = poll_fn(|cx| ctrl_shutdown.poll_recv(cx)) => Ok(ShutdownSignal::CtrlShutdown),
         }
     }
 }
