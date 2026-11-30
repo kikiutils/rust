@@ -49,7 +49,7 @@ pub struct TaskManager {
 
 struct TaskManagerInner {
     // Keep reopened roots linked to the original parent.
-    base: CancellationToken,
+    parent: Option<CancellationToken>,
     root: std::sync::Mutex<CancellationToken>,
     tracker: TaskTracker,
 }
@@ -57,7 +57,7 @@ struct TaskManagerInner {
 impl fmt::Debug for TaskManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TaskManager")
-            .field("base", &self.inner.base)
+            .field("parent", &self.inner.parent)
             .field("root", &self.inner.root)
             .field("tracker", &self.inner.tracker)
             .finish()
@@ -66,7 +66,7 @@ impl fmt::Debug for TaskManager {
 
 impl Default for TaskManager {
     fn default() -> Self {
-        Self::from_base(CancellationToken::new())
+        Self::from_parent(None)
     }
 }
 
@@ -78,7 +78,7 @@ impl TaskManager {
     /// Cancelling `parent` cancels every task token, including tokens handed out after a
     /// [`reopen`](Self::reopen).
     pub fn with_parent(parent: &CancellationToken) -> Self {
-        Self::from_base(parent.clone())
+        Self::from_parent(Some(parent))
     }
 
     pub fn cancel(&self) {
@@ -117,8 +117,8 @@ impl TaskManager {
     ///
     /// # Panics
     ///
-    /// The grace timeout requires Tokio's time driver. On Unix, listening for signals also requires
-    /// its I/O driver.
+    /// See [`shutdown_with_timeout`](Self::shutdown_with_timeout) for the grace timeout. On Unix,
+    /// listening for signals requires Tokio's I/O driver.
     #[cfg(feature = "signal")]
     pub async fn shutdown_on_signal(&self, grace: Duration) -> std::io::Result<ShutdownOutcome> {
         self.cancel_on_shutdown_signal().await?;
@@ -165,23 +165,23 @@ impl TaskManager {
     pub fn reopen(&self) {
         let mut root = self.root();
         if root.is_cancelled() {
-            *root = self.inner.base.child_token();
+            *root = Self::new_root(self.inner.parent.as_ref());
         }
     }
 
     pub async fn shutdown(&self) {
         self.cancel();
-        self.wait().await;
+        self.inner.tracker.wait().await;
     }
 
     /// On timeout the remaining tasks keep running and stay tracked.
     ///
     /// # Panics
     ///
-    /// Panics if the runtime has no time driver, before any task is cancelled.
+    /// Creating the [`timeout`](tokio::time::timeout) can panic before cancellation if the runtime
+    /// has no time driver.
     pub async fn shutdown_with_timeout(&self, timeout: Duration) -> anyhow::Result<(), Elapsed> {
-        // `timeout` arms its timer here, while `wait` only starts observing the tracker once polled,
-        // after the cancel.
+        // Defer observing the tracker until after cancellation, which can wake code that spawns tasks.
         let wait = tokio::time::timeout(timeout, self.wait());
         self.cancel();
         wait.await
@@ -236,19 +236,23 @@ impl TaskManager {
         self.inner.tracker.wait().await;
     }
 
-    fn from_base(base: CancellationToken) -> Self {
-        let root = base.child_token();
+    fn from_parent(parent: Option<&CancellationToken>) -> Self {
+        let root = Self::new_root(parent);
         // A closed tracker still accepts spawns; staying closed makes `wait` mean "until empty".
         let tracker = TaskTracker::new();
         tracker.close();
 
         Self {
             inner: Arc::new(TaskManagerInner {
-                base,
+                parent: parent.cloned(),
                 root: std::sync::Mutex::new(root),
                 tracker,
             }),
         }
+    }
+
+    fn new_root(parent: Option<&CancellationToken>) -> CancellationToken {
+        parent.map_or_else(CancellationToken::new, CancellationToken::child_token)
     }
 
     fn root(&self) -> MutexGuard<'_, CancellationToken> {
