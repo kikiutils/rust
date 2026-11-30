@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.1.0
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.0.2...v1.1.0)
+
+### 🚀 Enhancements
+
+- **env:** Add required environment variable helpers ([f463f20](https://github.com/kikiutils/rust/commit/f463f20))
+- **task:** Add exit helpers for incomplete shutdowns ([259ef25](https://github.com/kikiutils/rust/commit/259ef25))
+
+### 🏡 Chore
+
+- Drop noisy result lints and rework fix.sh target handling ([cd438db](https://github.com/kikiutils/rust/commit/cd438db))
+- Remove expect attributes for dropped result lints ([93e3eaf](https://github.com/kikiutils/rust/commit/93e3eaf))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.0.2
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.0.1...v1.0.2)
