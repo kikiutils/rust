@@ -26,6 +26,7 @@ use super::options::{
 const OFFSET_FORMAT: &[BorrowedFormatItem<'static>] =
     format_description!("[offset_hour sign:mandatory]:[offset_minute]");
 
+const OFFSET_LEN: usize = "+00:00".len();
 const SECONDS_FORMAT: &[BorrowedFormatItem<'static>] =
     format_description!("[year]-[month]-[day] [hour]:[minute]:[second].");
 
@@ -38,9 +39,8 @@ thread_local! {
 
 /// Formats `YYYY-MM-DD HH:MM:SS.ffffff`, optionally followed by the UTC offset.
 ///
-/// The second-resolution prefix and the offset suffix are cached per thread, and the local offset is
-/// looked up again whenever they are rebuilt, so daylight saving changes apply within a second without a
-/// system lookup per event. A changed system time zone is only picked up after a restart.
+/// Each thread caches the formatted second and its offset. Local timers resolve the offset for that
+/// second so timestamps follow daylight-saving transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LoggerTimer {
     include_offset: bool,
@@ -67,13 +67,19 @@ impl FormatTime for LoggerTimer {
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let unix_seconds = now.as_secs();
-        let key = (unix_seconds, *self);
+        // Switching local formats picks up a process time zone reload even within the same second.
+        let key = (
+            unix_seconds,
+            Self {
+                include_offset: self.include_offset || self.local_fallback.is_none(),
+                ..*self
+            },
+        );
 
         SECONDS_CACHE.with_borrow_mut(|cache| {
-            // Keyed by the timer too, since every timer in the process shares this cache.
             let entry = match cache {
                 Some(entry) if entry.key == key => entry,
-                slot => slot.insert(SecondsCache::new(unix_seconds, *self)?),
+                slot => slot.insert(SecondsCache::new(key)?),
             };
 
             let mut micros = now.subsec_micros();
@@ -83,7 +89,8 @@ impl FormatTime for LoggerTimer {
                 micros /= 10;
             }
 
-            w.write_str(str::from_utf8(&entry.bytes[..entry.len]).map_err(|_| fmt::Error)?)
+            let end = entry.fraction_start + 6 + if self.include_offset { OFFSET_LEN } else { 0 };
+            w.write_str(str::from_utf8(&entry.bytes[..end]).map_err(|_| fmt::Error)?)
         })
     }
 }
@@ -92,11 +99,11 @@ struct SecondsCache {
     key: (u64, LoggerTimer),
     bytes: [u8; MAX_TIMESTAMP_LEN],
     fraction_start: usize,
-    len: usize,
 }
 
 impl SecondsCache {
-    fn new(unix_seconds: u64, timer: LoggerTimer) -> anyhow::Result<Self, fmt::Error> {
+    fn new(key: (u64, LoggerTimer)) -> anyhow::Result<Self, fmt::Error> {
+        let (unix_seconds, timer) = key;
         let timestamp = i64::try_from(unix_seconds).map_err(|_| fmt::Error)?;
         let utc = OffsetDateTime::from_unix_timestamp(timestamp).map_err(|_| fmt::Error)?;
         let offset = timer.offset_at(utc);
@@ -107,19 +114,15 @@ impl SecondsCache {
             .format_into(&mut remaining, SECONDS_FORMAT)
             .map_err(|_| fmt::Error)?;
 
-        remaining = &mut remaining[6..];
         if timer.include_offset {
-            offset
-                .format_into(&mut remaining, OFFSET_FORMAT)
-                .map_err(|_| fmt::Error)?;
+            let mut suffix = &mut remaining[6..];
+            offset.format_into(&mut suffix, OFFSET_FORMAT).map_err(|_| fmt::Error)?;
         }
 
-        let len = MAX_TIMESTAMP_LEN - remaining.len();
         Ok(Self {
-            key: (unix_seconds, timer),
+            key,
             bytes,
             fraction_start,
-            len,
         })
     }
 }
@@ -182,7 +185,7 @@ mod tests {
         Ok(())
     }
 
-    /// Runs itself again in a child process, because the C library reads `TZ` only once per process.
+    /// Sets `TZ` in a child process so other tests keep their own time zone.
     #[cfg(unix)]
     #[test]
     fn local_offset_follows_daylight_saving() {
