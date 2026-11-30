@@ -17,11 +17,7 @@ use tracing::{
     Subscriber,
     dispatcher,
     level_filters::LevelFilter,
-    span,
-    subscriber::{
-        Interest,
-        NoSubscriber,
-    },
+    subscriber::NoSubscriber,
 };
 use tracing_log::{
     AsLog,
@@ -33,6 +29,7 @@ use tracing_subscriber::{
     Layer,
     Registry,
     field::RecordFields,
+    filter::FilterExt,
     fmt::{
         FormatEvent,
         FormatFields,
@@ -90,50 +87,18 @@ impl<'writer, const FILE: bool> FormatFields<'writer> for OutputFields<FILE> {
     }
 }
 
-/// Reports `Interest::always` callsites as `sometimes`, so every event re-runs the filter.
-///
-/// Works around tokio-rs/tracing#2519: an `enabled` check that no event follows (`tracing::enabled!`,
-/// `log::log_enabled!`) leaves a stale per-layer filter state, and the next always-interest event on that
-/// thread is skipped by this layer.
+/// The default `sometimes` interest forces a fresh per-layer check after a standalone
+/// `tracing::enabled!` or `log::log_enabled!` probe (tokio-rs/tracing#2519).
 #[derive(Debug)]
-struct AskEachTimeFilter(EnvFilter);
+struct AskEachTimeFilter;
 
 impl<S> Filter<S> for AskEachTimeFilter {
-    fn enabled(&self, meta: &Metadata<'_>, cx: &layer::Context<'_, S>) -> bool {
-        Filter::<S>::enabled(&self.0, meta, cx)
-    }
-
-    fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
-        let interest = Filter::<S>::callsite_enabled(&self.0, meta);
-        if interest.is_always() {
-            Interest::sometimes()
-        } else {
-            interest
-        }
+    fn enabled(&self, _: &Metadata<'_>, _: &layer::Context<'_, S>) -> bool {
+        true
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {
-        Filter::<S>::max_level_hint(&self.0)
-    }
-
-    fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
-        Filter::<S>::on_new_span(&self.0, attrs, id, ctx);
-    }
-
-    fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: layer::Context<'_, S>) {
-        Filter::<S>::on_record(&self.0, id, values, ctx);
-    }
-
-    fn on_enter(&self, id: &span::Id, ctx: layer::Context<'_, S>) {
-        Filter::<S>::on_enter(&self.0, id, ctx);
-    }
-
-    fn on_exit(&self, id: &span::Id, ctx: layer::Context<'_, S>) {
-        Filter::<S>::on_exit(&self.0, id, ctx);
-    }
-
-    fn on_close(&self, id: span::Id, ctx: layer::Context<'_, S>) {
-        Filter::<S>::on_close(&self.0, id, ctx);
+        Some(LevelFilter::TRACE)
     }
 }
 
@@ -245,7 +210,9 @@ where
 
     let timer = LoggerTimer::new(options.timestamp);
     let mut layers = Vec::<BoxedLayer<S>>::new();
-    let mut logger_guard = LoggerGuard { workers: Vec::new() };
+    let mut logger_guard = LoggerGuard {
+        workers: Vec::with_capacity(usize::from(console.is_some()) + usize::from(file.is_some())),
+    };
 
     if let Some((console_options, filter)) = console {
         let (writer, worker) = spawn_worker(
@@ -263,7 +230,7 @@ where
                 .with_writer(writer)
                 .with_ansi(resolve_ansi(console_options.ansi, console_options.stream))
                 .with_target(console_options.include_target)
-                .with_filter(AskEachTimeFilter(filter))
+                .with_filter(filter.and(AskEachTimeFilter))
                 .boxed(),
         );
     }
@@ -278,7 +245,7 @@ where
                 .event_format(TargetPrefixedFormat(format::Format::default().with_timer(timer)))
                 .with_writer(writer)
                 .with_ansi(false)
-                .with_filter(AskEachTimeFilter(filter))
+                .with_filter(filter.and(AskEachTimeFilter))
                 .boxed(),
         );
     }

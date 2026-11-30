@@ -1,4 +1,5 @@
 use std::{
+    collections::hash_map::Entry,
     fs::{
         File,
         OpenOptions,
@@ -15,6 +16,7 @@ use pathkit::{
     Path,
     sync_fs_ops::SyncFsOps,
 };
+use tracing_subscriber::fmt::writer::EitherWriter;
 
 use super::options::LoggerConsoleStream;
 
@@ -38,7 +40,7 @@ pub(super) trait LogSink: Send + 'static {
 }
 
 pub(super) struct ConsoleSink {
-    writer: BufWriter<Box<dyn Write + Send>>,
+    writer: BufWriter<EitherWriter<io::Stdout, io::Stderr>>,
 }
 
 impl LogSink for ConsoleSink {
@@ -53,9 +55,9 @@ impl LogSink for ConsoleSink {
 
 impl ConsoleSink {
     pub(super) fn new(stream: LoggerConsoleStream) -> Self {
-        let writer: Box<dyn Write + Send> = match stream {
-            LoggerConsoleStream::Stdout => Box::new(io::stdout()),
-            LoggerConsoleStream::Stderr => Box::new(io::stderr()),
+        let writer = match stream {
+            LoggerConsoleStream::Stdout => EitherWriter::A(io::stdout()),
+            LoggerConsoleStream::Stderr => EitherWriter::B(io::stderr()),
         };
 
         Self {
@@ -67,7 +69,7 @@ impl ConsoleSink {
 pub(super) struct FileSink {
     base_dir: Path,
     files: Vec<BufWriter<File>>,
-    key_indexes: HashMap<String, usize>,
+    path_indexes: HashMap<Path, usize>,
     target_indexes: HashMap<Box<[u8]>, usize>,
 }
 
@@ -99,16 +101,14 @@ impl LogSink for FileSink {
 impl FileSink {
     pub(super) fn new(base_dir: Path) -> anyhow::Result<Self> {
         base_dir.create_dir_all_sync()?;
-        let fallback = open_file(&(&base_dir / format!("{FALLBACK_LOG_KEY}.log")))?;
-
-        // A target named `_fallback` must share the fallback handle instead of opening the file twice.
-        let mut key_indexes = HashMap::default();
-        key_indexes.insert(FALLBACK_LOG_KEY.to_owned(), FALLBACK_FILE_INDEX);
+        let fallback_key = Path::from(FALLBACK_LOG_KEY);
+        let fallback = open_file(&base_dir, &fallback_key)?;
 
         Ok(Self {
             base_dir,
             files: vec![fallback],
-            key_indexes,
+            // A target named `_fallback` must share the fallback handle.
+            path_indexes: [(fallback_key, FALLBACK_FILE_INDEX)].into_iter().collect(),
             target_indexes: HashMap::default(),
         })
     }
@@ -124,15 +124,14 @@ impl FileSink {
 
     /// Open failures are cached as the fallback file.
     fn resolve_target(&mut self, target: &[u8]) -> usize {
-        let key = target_to_key(&String::from_utf8_lossy(target));
-        let index = match self.key_indexes.get(&key) {
-            Some(&index) => index,
-            None => match open_file(&(&self.base_dir / format!("{key}.log"))) {
+        let path = target_key(&String::from_utf8_lossy(target));
+        let index = match self.path_indexes.entry(path) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => match open_file(&self.base_dir, entry.key()) {
                 Ok(file) => {
+                    let index = self.files.len();
                     self.files.push(file);
-                    let index = self.files.len() - 1;
-                    self.key_indexes.insert(key, index);
-                    index
+                    *entry.insert(index)
                 },
                 Err(_) => FALLBACK_FILE_INDEX,
             },
@@ -143,13 +142,14 @@ impl FileSink {
     }
 }
 
-fn open_file(path: &Path) -> io::Result<BufWriter<File>> {
+fn open_file(base_dir: &Path, key: &Path) -> io::Result<BufWriter<File>> {
+    let path = base_dir / key.with_added_extension("log");
     path.create_parent_dir_all_sync()?;
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
-    Ok(BufWriter::new(file))
+    path.open_with_options_sync(OpenOptions::new().create(true).append(true))
+        .map(BufWriter::new)
 }
 
-fn target_to_key(target: &str) -> String {
+fn target_key(target: &str) -> Path {
     let mut key = String::new();
     for segment in target.split("::") {
         let segment = segment.trim_matches('.');
@@ -174,7 +174,7 @@ fn target_to_key(target: &str) -> String {
         key.push_str(DEFAULT_LOG_KEY);
     }
 
-    key
+    Path::from(key)
 }
 
 #[cfg(test)]
@@ -206,7 +206,7 @@ mod tests {
         sink.flush();
 
         let routed = (&base_dir / "x.log").read_to_string_sync()?;
-        let fallback = (&base_dir / format!("{FALLBACK_LOG_KEY}.log")).read_to_string_sync()?;
+        let fallback = (&base_dir / "_fallback.log").read_to_string_sync()?;
         let notice = (&base_dir / "kikiutils" / "logger.log").read_to_string_sync()?;
         base_dir.remove_dir_all_sync()?;
 
@@ -218,13 +218,13 @@ mod tests {
     }
 
     #[test]
-    fn target_to_key_sanitizes_and_preserves_module_hierarchy() {
-        assert_eq!(target_to_key("app::endpoint::status"), "app/endpoint/status");
-        assert_eq!(target_to_key("../bad::target?"), "_bad/target_");
+    fn target_key_sanitizes_and_preserves_module_hierarchy() {
+        assert_eq!(target_key("app::endpoint::status"), path!("app/endpoint/status"));
+        assert_eq!(target_key("../bad::target?"), path!("_bad/target_"));
         // Windows separators and drive prefixes must not escape the segment either.
-        assert_eq!(target_to_key("..\\x::C:"), "_x/C_");
-        assert_eq!(target_to_key("...::"), "_default");
-        assert_eq!(target_to_key(""), "_default");
-        assert_eq!(target_to_key("日誌::é"), "__/_");
+        assert_eq!(target_key("..\\x::C:"), path!("_x/C_"));
+        assert_eq!(target_key("...::"), path!("_default"));
+        assert_eq!(target_key(""), path!("_default"));
+        assert_eq!(target_key("日誌::é"), path!("__/_"));
     }
 }
