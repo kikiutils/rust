@@ -21,6 +21,7 @@ pub fn required(name: &str) -> anyhow::Result<String> {
     }
 }
 
+/// Parse errors include the variable's value in their context.
 pub fn required_parse<T>(name: &str) -> anyhow::Result<T>
 where
     T: FromStr,

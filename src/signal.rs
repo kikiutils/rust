@@ -38,9 +38,12 @@ impl fmt::Display for ShutdownSignal {
 
 /// Registers the handlers when first polled, and fails if one cannot be registered.
 ///
-/// On Unix, Tokio keeps the handlers registered until the process exits, so from the first poll on, even if
-/// this future is dropped before a signal arrives, these signals no longer terminate the process and are
-/// ignored unless something else listens.
+/// On Unix, each handler stays installed until the process exits, even after this future is dropped.
+/// A signal with a registered handler is ignored when nothing else listens for it.
+///
+/// # Panics
+///
+/// On Unix, polling this future requires a Tokio runtime with its I/O driver enabled.
 pub async fn wait_for_shutdown_signal() -> io::Result<ShutdownSignal> {
     #[cfg(unix)]
     {
