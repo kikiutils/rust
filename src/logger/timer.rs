@@ -27,16 +27,13 @@ const OFFSET_FORMAT: &[BorrowedFormatItem<'static>] =
     format_description!("[offset_hour sign:mandatory]:[offset_minute]");
 
 const SECONDS_FORMAT: &[BorrowedFormatItem<'static>] =
-    format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
+    format_description!("[year]-[month]-[day] [hour]:[minute]:[second].");
+
+// The longest year supported by time's large-dates feature includes a sign and six digits.
+const MAX_TIMESTAMP_LEN: usize = "+999999-12-31 23:59:59.999999+00:00".len();
 
 thread_local! {
-    static SECONDS_CACHE: RefCell<SecondsCache> = const {
-        RefCell::new(SecondsCache {
-            key: None,
-            prefix: String::new(),
-            suffix: String::new(),
-        })
-    };
+    static SECONDS_CACHE: RefCell<Option<SecondsCache>> = const { RefCell::new(None) };
 }
 
 /// Formats `YYYY-MM-DD HH:MM:SS.ffffff`, optionally followed by the UTC offset.
@@ -46,30 +43,23 @@ thread_local! {
 /// system lookup per event. A changed system time zone is only picked up after a restart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LoggerTimer {
-    fallback_offset: UtcOffset,
     include_offset: bool,
-    time_zone: LoggerTimeZone,
+    local_fallback: Option<UtcOffset>,
 }
 
 impl LoggerTimer {
     pub(super) fn new(options: LoggerTimestampOptions) -> Self {
-        let fallback_offset = match options.time_zone {
-            LoggerTimeZone::Local => UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
-            LoggerTimeZone::Utc => UtcOffset::UTC,
-        };
-
         Self {
-            fallback_offset,
             include_offset: options.include_offset,
-            time_zone: options.time_zone,
+            local_fallback: (options.time_zone == LoggerTimeZone::Local)
+                .then(|| UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC)),
         }
     }
 
     fn offset_at(self, utc: OffsetDateTime) -> UtcOffset {
-        match self.time_zone {
-            LoggerTimeZone::Local => UtcOffset::local_offset_at(utc).unwrap_or(self.fallback_offset),
-            LoggerTimeZone::Utc => UtcOffset::UTC,
-        }
+        self.local_fallback.map_or(UtcOffset::UTC, |fallback| {
+            UtcOffset::local_offset_at(utc).unwrap_or(fallback)
+        })
     }
 }
 
@@ -77,38 +67,61 @@ impl FormatTime for LoggerTimer {
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let unix_seconds = now.as_secs();
-        let key = Some((unix_seconds, *self));
+        let key = (unix_seconds, *self);
 
         SECONDS_CACHE.with_borrow_mut(|cache| {
             // Keyed by the timer too, since every timer in the process shares this cache.
-            if cache.key != key {
-                let timestamp = i64::try_from(unix_seconds).map_err(|_| fmt::Error)?;
-                let utc = OffsetDateTime::from_unix_timestamp(timestamp).map_err(|_| fmt::Error)?;
-                let offset = self.offset_at(utc);
-                let prefix = utc.to_offset(offset).format(SECONDS_FORMAT).map_err(|_| fmt::Error)?;
+            let entry = match cache {
+                Some(entry) if entry.key == key => entry,
+                slot => slot.insert(SecondsCache::new(unix_seconds, *self)?),
+            };
 
-                cache.prefix.clear();
-                cache.prefix.push_str(&prefix);
-                cache.prefix.push('.');
-                cache.suffix.clear();
-                if self.include_offset {
-                    cache
-                        .suffix
-                        .push_str(&offset.format(OFFSET_FORMAT).map_err(|_| fmt::Error)?);
-                }
-
-                cache.key = key;
+            let mut micros = now.subsec_micros();
+            let fraction = &mut entry.bytes[entry.fraction_start..entry.fraction_start + 6];
+            for digit in fraction.iter_mut().rev() {
+                *digit = b'0' + (micros % 10) as u8;
+                micros /= 10;
             }
 
-            write!(w, "{}{:06}{}", cache.prefix, now.subsec_micros(), cache.suffix)
+            w.write_str(str::from_utf8(&entry.bytes[..entry.len]).map_err(|_| fmt::Error)?)
         })
     }
 }
 
 struct SecondsCache {
-    key: Option<(u64, LoggerTimer)>,
-    prefix: String,
-    suffix: String,
+    key: (u64, LoggerTimer),
+    bytes: [u8; MAX_TIMESTAMP_LEN],
+    fraction_start: usize,
+    len: usize,
+}
+
+impl SecondsCache {
+    fn new(unix_seconds: u64, timer: LoggerTimer) -> anyhow::Result<Self, fmt::Error> {
+        let timestamp = i64::try_from(unix_seconds).map_err(|_| fmt::Error)?;
+        let utc = OffsetDateTime::from_unix_timestamp(timestamp).map_err(|_| fmt::Error)?;
+        let offset = timer.offset_at(utc);
+        let mut bytes = [0; MAX_TIMESTAMP_LEN];
+        let mut remaining = bytes.as_mut_slice();
+        let fraction_start = utc
+            .to_offset(offset)
+            .format_into(&mut remaining, SECONDS_FORMAT)
+            .map_err(|_| fmt::Error)?;
+
+        remaining = &mut remaining[6..];
+        if timer.include_offset {
+            offset
+                .format_into(&mut remaining, OFFSET_FORMAT)
+                .map_err(|_| fmt::Error)?;
+        }
+
+        let len = MAX_TIMESTAMP_LEN - remaining.len();
+        Ok(Self {
+            key: (unix_seconds, timer),
+            bytes,
+            fraction_start,
+            len,
+        })
+    }
 }
 
 #[cfg(test)]

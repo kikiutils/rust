@@ -1,5 +1,6 @@
 use std::{
     fmt::Write as _,
+    iter,
     sync::{
         Arc,
         atomic::{
@@ -69,13 +70,14 @@ impl LoggerWorkerGuard {
     }
 }
 
-struct DroppedNotifier {
-    dropped: Arc<AtomicU64>,
+struct DroppedNotifier<'a> {
+    dropped: &'a AtomicU64,
+    line: String,
     reported: u64,
     timer: LoggerTimer,
 }
 
-impl DroppedNotifier {
+impl DroppedNotifier<'_> {
     fn report_and_flush(&mut self, sink: &mut impl LogSink) {
         let dropped = self.dropped.load(Ordering::Relaxed);
         if dropped > self.reported {
@@ -86,25 +88,25 @@ impl DroppedNotifier {
     }
 
     fn write_notice(&mut self, sink: &mut impl LogSink, dropped: u64) {
-        let mut line = String::new();
-        if self.timer.format_time(&mut Writer::new(&mut line)).is_err() {
-            line.clear();
+        if self.timer.format_time(&mut Writer::new(&mut self.line)).is_err() {
+            self.line.clear();
         }
 
         let count = dropped - self.reported;
         let _ = writeln!(
-            line,
+            self.line,
             "  WARN {DROPPED_NOTICE_TARGET}: dropped {count} log events because the queue was full"
         );
 
-        sink.write_notice(line.as_bytes());
+        sink.write_notice(self.line.as_bytes());
+        self.line.clear();
         self.reported = dropped;
     }
 }
 
 pub(super) fn spawn_worker(
     name: &str,
-    sink: impl LogSink,
+    mut sink: impl LogSink,
     options: LoggerQueueOptions,
     timer: LoggerTimer,
 ) -> anyhow::Result<(QueueMakeWriter, LoggerWorkerGuard)> {
@@ -113,17 +115,7 @@ pub(super) fn spawn_worker(
     let worker_dropped = Arc::clone(&dropped);
     let handle = thread::Builder::new()
         .name(name.to_owned())
-        .spawn(move || {
-            run_worker(
-                &receiver,
-                sink,
-                DroppedNotifier {
-                    dropped: worker_dropped,
-                    reported: 0,
-                    timer,
-                },
-            );
-        })
+        .spawn(move || run_worker(&receiver, &mut sink, &worker_dropped, timer))
         .with_context(|| format!("failed to spawn {name} worker"))?;
 
     Ok((
@@ -140,22 +132,28 @@ pub(super) fn spawn_worker(
 /// flushes each line immediately.
 fn run_worker(
     receiver: &std::sync::mpsc::Receiver<LoggerCommand>,
-    mut sink: impl LogSink,
-    mut dropped_notifier: DroppedNotifier,
+    sink: &mut impl LogSink,
+    dropped: &AtomicU64,
+    timer: LoggerTimer,
 ) {
+    let mut dropped_notifier = DroppedNotifier {
+        dropped,
+        line: String::new(),
+        reported: 0,
+        timer,
+    };
+
     while let Ok(command) = receiver.recv() {
-        let mut next_command = Some(command);
-        let mut handled = 0;
         let mut unflushed = false;
-        while let Some(command) = next_command.take() {
+        for command in iter::once(command).chain(receiver.try_iter()).take(MAX_BATCH_COMMANDS) {
             match command {
                 LoggerCommand::Flush(ack_sender) => {
-                    dropped_notifier.report_and_flush(&mut sink);
+                    dropped_notifier.report_and_flush(sink);
                     unflushed = false;
                     let _ = ack_sender.send(());
                 },
                 LoggerCommand::Shutdown => {
-                    dropped_notifier.report_and_flush(&mut sink);
+                    dropped_notifier.report_and_flush(sink);
                     return;
                 },
                 LoggerCommand::Write(bytes) => {
@@ -163,15 +161,10 @@ fn run_worker(
                     unflushed = true;
                 },
             }
-
-            handled += 1;
-            if handled < MAX_BATCH_COMMANDS {
-                next_command = receiver.try_recv().ok();
-            }
         }
 
         if unflushed {
-            dropped_notifier.report_and_flush(&mut sink);
+            dropped_notifier.report_and_flush(sink);
         }
     }
 }
@@ -184,39 +177,28 @@ mod tests {
     };
 
     /// Records each event, and each flush as `None`.
-    struct RecordingSink(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+    struct RecordingSink(Vec<Option<String>>);
 
     impl LogSink for RecordingSink {
         fn flush(&mut self) {
-            if let Ok(mut entries) = self.0.lock() {
-                entries.push(None);
-            }
+            self.0.push(None);
         }
 
         fn write_event(&mut self, event: &[u8]) {
-            if let Ok(mut entries) = self.0.lock() {
-                entries.push(Some(String::from_utf8_lossy(event).into_owned()));
-            }
+            self.0.push(Some(String::from_utf8_lossy(event).into_owned()));
         }
     }
 
-    fn run(receiver: &std::sync::mpsc::Receiver<LoggerCommand>, dropped: u64) -> anyhow::Result<Vec<Option<String>>> {
-        let entries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    fn run(receiver: &std::sync::mpsc::Receiver<LoggerCommand>, dropped: u64) -> Vec<Option<String>> {
+        let mut sink = RecordingSink(Vec::new());
         run_worker(
             receiver,
-            RecordingSink(Arc::clone(&entries)),
-            DroppedNotifier {
-                dropped: Arc::new(AtomicU64::new(dropped)),
-                reported: 0,
-                timer: LoggerTimer::new(LoggerTimestampOptions::default()),
-            },
+            &mut sink,
+            &AtomicU64::new(dropped),
+            LoggerTimer::new(LoggerTimestampOptions::default()),
         );
 
-        let entries = entries
-            .lock()
-            .map_err(|error| anyhow!("recording sink lock poisoned: {error}"))?;
-
-        Ok(entries.clone())
+        sink.0
     }
 
     #[test]
@@ -228,7 +210,7 @@ mod tests {
         drop(ack_sender);
         sender.send(LoggerCommand::Shutdown)?;
 
-        let entries = run(&receiver, 3)?;
+        let entries = run(&receiver, 3);
 
         assert_eq!(ack_receiver.try_iter().count(), 2);
         assert_eq!(entries.len(), 4, "{entries:?}");
@@ -254,7 +236,7 @@ mod tests {
 
         sender.send(LoggerCommand::Shutdown)?;
 
-        let entries = run(&receiver, 0)?;
+        let entries = run(&receiver, 0);
 
         assert_eq!(entries.iter().position(Option::is_none), Some(MAX_BATCH_COMMANDS));
         assert_eq!(entries.len(), MAX_BATCH_COMMANDS + 3);

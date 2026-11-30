@@ -53,7 +53,8 @@ impl QueueMakeWriter {
         }
     }
 
-    fn send(&self, command: LoggerCommand) {
+    fn enqueue_event(&self, bytes: Vec<u8>) {
+        let command = LoggerCommand::Write(bytes);
         let sent = match self.full_policy {
             LoggerQueueFullPolicy::Block => self.sender.send(command).is_ok(),
             LoggerQueueFullPolicy::DropNewest => self.sender.try_send(command).is_ok(),
@@ -77,7 +78,7 @@ pub(super) struct QueueWriter<'a> {
 impl Drop for QueueWriter<'_> {
     fn drop(&mut self) {
         if !self.bytes.is_empty() {
-            self.queue.send(LoggerCommand::Write(mem::take(&mut self.bytes)));
+            self.queue.enqueue_event(mem::take(&mut self.bytes));
         }
     }
 }

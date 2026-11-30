@@ -79,7 +79,7 @@ impl LogSink for FileSink {
     }
 
     fn write_event(&mut self, event: &[u8]) {
-        let separator = event.iter().position(|&byte| byte == TARGET_SEPARATOR);
+        let separator = memchr::memchr(TARGET_SEPARATOR, event);
         debug_assert!(
             separator.is_some(),
             "file events must be prefixed by TargetPrefixedFormat"
@@ -143,40 +143,38 @@ impl FileSink {
     }
 }
 
-fn open_file(path: &Path) -> anyhow::Result<BufWriter<File>> {
+fn open_file(path: &Path) -> io::Result<BufWriter<File>> {
     path.create_parent_dir_all_sync()?;
     let file = OpenOptions::new().create(true).append(true).open(path)?;
     Ok(BufWriter::new(file))
 }
 
-fn sanitize_target_segment(value: &str) -> String {
-    value
-        .chars()
-        .map(|value| {
+fn target_to_key(target: &str) -> String {
+    let mut key = String::new();
+    for segment in target.split("::") {
+        let segment = segment.trim_matches('.');
+        if segment.is_empty() {
+            continue;
+        }
+
+        if !key.is_empty() {
+            key.push('/');
+        }
+
+        key.extend(segment.chars().map(|value| {
             if value.is_ascii_alphanumeric() || matches!(value, '-' | '_' | '.') {
                 value
             } else {
                 '_'
             }
-        })
-        .collect::<String>()
-        .trim_matches('.')
-        .to_owned()
-}
-
-fn target_to_key(target: &str) -> String {
-    let key = target
-        .split("::")
-        .map(sanitize_target_segment)
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>()
-        .join("/");
+        }));
+    }
 
     if key.is_empty() {
-        DEFAULT_LOG_KEY.to_owned()
-    } else {
-        key
+        key.push_str(DEFAULT_LOG_KEY);
     }
+
+    key
 }
 
 #[cfg(test)]
