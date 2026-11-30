@@ -1,5 +1,7 @@
 use std::{
+    borrow::Cow,
     env,
+    fmt,
     num::NonZeroUsize,
 };
 
@@ -9,10 +11,7 @@ use anyhow::{
 };
 use pathkit::Path;
 
-const DEFAULT_QUEUE_CAPACITY: NonZeroUsize = match NonZeroUsize::new(8192) {
-    Some(capacity) => capacity,
-    None => panic!("default queue capacity must be non-zero"),
-};
+const DEFAULT_QUEUE_CAPACITY: NonZeroUsize = NonZeroUsize::new(8192).expect("default queue capacity must be non-zero");
 
 const DEFAULT_FILTER: &str = "info";
 const ENV_LOG_FILTER: &str = "RUST_LOG";
@@ -28,6 +27,19 @@ const ENV_LOGGER_QUEUE_CAPACITY: &str = "LOGGER_QUEUE_CAPACITY";
 const ENV_LOGGER_QUEUE_FULL_POLICY: &str = "LOGGER_QUEUE_FULL_POLICY";
 const ENV_LOGGER_TIMESTAMP_OFFSET: &str = "LOGGER_TIMESTAMP_OFFSET";
 const ENV_LOGGER_TIMESTAMP_TIME_ZONE: &str = "LOGGER_TIMESTAMP_TIME_ZONE";
+
+macro_rules! setter {
+    ($method:ident, $field:ident : $ty:ty) => {
+        setter!($method, $field: $ty => $field);
+    };
+    ($method:ident, $field:ident : $ty:ty => $value:expr) => {
+        #[must_use]
+        pub fn $method(mut self, $field: $ty) -> Self {
+            self.$field = $value;
+            self
+        }
+    };
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -90,34 +102,19 @@ impl Default for LoggerConsoleOutputOptions {
 }
 
 impl LoggerConsoleOutputOptions {
-    #[must_use]
-    pub fn with_ansi(mut self, ansi: LoggerAnsiMode) -> Self {
-        self.ansi = ansi;
-        self
-    }
+    setter!(with_ansi, ansi: LoggerAnsiMode);
 
-    #[must_use]
-    pub fn with_filter(mut self, filter: impl Into<String>) -> Self {
-        self.filter = filter.into();
-        self
-    }
+    setter!(with_filter, filter: impl Into<String> => filter.into());
 
-    #[must_use]
-    pub fn with_include_target(mut self, include_target: bool) -> Self {
-        self.include_target = include_target;
-        self
-    }
+    setter!(with_include_target, include_target: bool);
 
-    #[must_use]
-    pub fn with_stream(mut self, stream: LoggerConsoleStream) -> Self {
-        self.stream = stream;
-        self
-    }
+    setter!(with_stream, stream: LoggerConsoleStream);
 }
 
 /// Splits output by event target: `a::b::c` is written to `{base_dir}/a/b/c.log`, with characters other than
 /// ASCII alphanumerics, `-`, `_` and `.` replaced by `_`. An empty target goes to `_default.log`, and a target
-/// whose file cannot be opened goes to `_fallback.log` for the rest of the process.
+/// whose file cannot be opened goes to `_fallback.log`. The worker keeps each target's routing decision
+/// and each opened file until it stops. A NUL byte in a target terminates its routing prefix.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LoggerFileOutputOptions {
@@ -134,11 +131,7 @@ impl LoggerFileOutputOptions {
         }
     }
 
-    #[must_use]
-    pub fn with_filter(mut self, filter: impl Into<String>) -> Self {
-        self.filter = filter.into();
-        self
-    }
+    setter!(with_filter, filter: impl Into<String> => filter.into());
 }
 
 /// Each output gets its own queue.
@@ -163,17 +156,9 @@ impl Default for LoggerQueueOptions {
 impl LoggerQueueOptions {
     pub const MAX_CAPACITY: usize = 1_048_576;
 
-    #[must_use]
-    pub fn with_capacity(mut self, capacity: NonZeroUsize) -> Self {
-        self.capacity = capacity;
-        self
-    }
+    setter!(with_capacity, capacity: NonZeroUsize);
 
-    #[must_use]
-    pub fn with_full_policy(mut self, full_policy: LoggerQueueFullPolicy) -> Self {
-        self.full_policy = full_policy;
-        self
-    }
+    setter!(with_full_policy, full_policy: LoggerQueueFullPolicy);
 }
 
 #[derive(Debug, Clone)]
@@ -197,29 +182,13 @@ impl Default for LoggerInitOptions {
 }
 
 impl LoggerInitOptions {
-    #[must_use]
-    pub fn with_console_output(mut self, console_output: LoggerConsoleOutputOptions) -> Self {
-        self.console_output = Some(console_output);
-        self
-    }
+    setter!(with_console_output, console_output: LoggerConsoleOutputOptions => Some(console_output));
 
-    #[must_use]
-    pub fn with_file_output(mut self, file_output: LoggerFileOutputOptions) -> Self {
-        self.file_output = Some(file_output);
-        self
-    }
+    setter!(with_file_output, file_output: LoggerFileOutputOptions => Some(file_output));
 
-    #[must_use]
-    pub fn with_queue(mut self, queue: LoggerQueueOptions) -> Self {
-        self.queue = queue;
-        self
-    }
+    setter!(with_queue, queue: LoggerQueueOptions);
 
-    #[must_use]
-    pub fn with_timestamp(mut self, timestamp: LoggerTimestampOptions) -> Self {
-        self.timestamp = timestamp;
-        self
-    }
+    setter!(with_timestamp, timestamp: LoggerTimestampOptions);
 
     #[must_use]
     pub fn without_console_output(mut self) -> Self {
@@ -264,7 +233,10 @@ impl LoggerInitOptions {
 
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>, default_filter: &str) -> anyhow::Result<Self> {
         let env = EnvReader(lookup);
-        let default_filter = env.value(ENV_LOG_FILTER).unwrap_or_else(|| default_filter.to_owned());
+        let default_filter = env
+            .value(ENV_LOG_FILTER)
+            .map_or(Cow::Borrowed(default_filter), Cow::Owned);
+
         let console_output = if env.bool(ENV_LOGGER_CONSOLE_ENABLED, true)? {
             Some(LoggerConsoleOutputOptions {
                 ansi: env.parse(
@@ -275,7 +247,7 @@ impl LoggerInitOptions {
                 )?,
                 filter: env
                     .value(ENV_LOGGER_CONSOLE_FILTER)
-                    .unwrap_or_else(|| default_filter.clone()),
+                    .unwrap_or_else(|| default_filter.to_string()),
                 include_target: env.bool(ENV_LOGGER_CONSOLE_TARGET, true)?,
                 stream: env.parse(
                     ENV_LOGGER_CONSOLE_STREAM,
@@ -296,7 +268,9 @@ impl LoggerInitOptions {
 
             Some(LoggerFileOutputOptions {
                 base_dir: Path::from(base_dir),
-                filter: env.value(ENV_LOGGER_FILE_FILTER).unwrap_or(default_filter),
+                filter: env
+                    .value(ENV_LOGGER_FILE_FILTER)
+                    .unwrap_or_else(|| default_filter.into_owned()),
             })
         } else {
             None
@@ -308,7 +282,7 @@ impl LoggerInitOptions {
             queue: LoggerQueueOptions {
                 capacity: env.parse(
                     ENV_LOGGER_QUEUE_CAPACITY,
-                    &format!("a positive integer up to {}", LoggerQueueOptions::MAX_CAPACITY),
+                    format_args!("a positive integer up to {}", LoggerQueueOptions::MAX_CAPACITY),
                     DEFAULT_QUEUE_CAPACITY,
                     parse_queue_capacity,
                 )?,
@@ -341,17 +315,9 @@ pub struct LoggerTimestampOptions {
 }
 
 impl LoggerTimestampOptions {
-    #[must_use]
-    pub fn with_include_offset(mut self, include_offset: bool) -> Self {
-        self.include_offset = include_offset;
-        self
-    }
+    setter!(with_include_offset, include_offset: bool);
 
-    #[must_use]
-    pub fn with_time_zone(mut self, time_zone: LoggerTimeZone) -> Self {
-        self.time_zone = time_zone;
-        self
-    }
+    setter!(with_time_zone, time_zone: LoggerTimeZone);
 }
 
 struct EnvReader<F>(F);
@@ -361,18 +327,27 @@ impl<F: Fn(&str) -> Option<String>> EnvReader<F> {
         self.parse(key, "a boolean value", default, parse_bool)
     }
 
-    fn parse<T>(&self, key: &str, expected: &str, default: T, parse: fn(&str) -> Option<T>) -> anyhow::Result<T> {
-        let Some(value) = self.value(key) else {
+    fn parse<T>(
+        &self,
+        key: &str,
+        expected: impl fmt::Display,
+        default: T,
+        parse: fn(&str) -> Option<T>,
+    ) -> anyhow::Result<T> {
+        let Some(mut value) = self.value(key) else {
             return Ok(default);
         };
 
-        parse(&value.to_ascii_lowercase()).ok_or_else(|| anyhow!("{key} must be {expected}"))
+        value.make_ascii_lowercase();
+        parse(&value).ok_or_else(|| anyhow!("{key} must be {expected}"))
     }
 
     fn value(&self, key: &str) -> Option<String> {
-        (self.0)(key)
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
+        let mut value = (self.0)(key)?;
+        value.truncate(value.trim_end().len());
+        let leading = value.len() - value.trim_start().len();
+        value.drain(..leading);
+        (!value.is_empty()).then_some(value)
     }
 }
 
@@ -465,13 +440,8 @@ mod tests {
             (ENV_LOGGER_FILE_FILTER, "trace"),
         ])?;
 
-        let console = options
-            .console_output
-            .ok_or_else(|| anyhow!("console output should be enabled"))?;
-
-        let file = options
-            .file_output
-            .ok_or_else(|| anyhow!("file output should be enabled"))?;
+        let console = options.console_output.expect("console output should be enabled");
+        let file = options.file_output.expect("file output should be enabled");
 
         assert_eq!(console.filter, "warn,app=debug");
         assert_eq!(console.stream, LoggerConsoleStream::Stderr);
@@ -479,9 +449,7 @@ mod tests {
         assert_eq!(file.filter, "trace");
 
         let options = from_pairs(&[(ENV_LOG_FILTER, "  ")])?;
-        let console = options
-            .console_output
-            .ok_or_else(|| anyhow!("console output should be enabled"))?;
+        let console = options.console_output.expect("console output should be enabled");
 
         assert_eq!(console.filter, "info");
         assert_eq!(console.stream, LoggerConsoleStream::Stdout);
@@ -489,13 +457,8 @@ mod tests {
 
         let file_pairs = [(ENV_LOGGER_FILE_ENABLED, "true"), (ENV_LOGGER_FILE_DIR, "env-logs")];
         let options = from_pairs_with_default_filter(&file_pairs, "warn,app=info")?;
-        let console = options
-            .console_output
-            .ok_or_else(|| anyhow!("console output should be enabled"))?;
-
-        let file = options
-            .file_output
-            .ok_or_else(|| anyhow!("file output should be enabled"))?;
+        let console = options.console_output.expect("console output should be enabled");
+        let file = options.file_output.expect("file output should be enabled");
 
         assert_eq!(console.filter, "warn,app=info");
         assert_eq!(file.filter, "warn,app=info");

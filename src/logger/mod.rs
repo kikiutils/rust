@@ -82,19 +82,9 @@ type BoxedLayer<S> = Box<dyn Layer<S> + Send + Sync + 'static>;
 /// so a shared type would let one layer reuse fields formatted with another layer's ANSI setting,
 /// including a `fmt` layer composed with [`build_logger`].
 #[derive(Debug, Default)]
-struct ConsoleFields(DefaultFields);
+struct OutputFields<const FILE: bool>(DefaultFields);
 
-impl<'writer> FormatFields<'writer> for ConsoleFields {
-    fn format_fields<R: RecordFields>(&self, writer: Writer<'writer>, fields: R) -> fmt::Result {
-        self.0.format_fields(writer, fields)
-    }
-}
-
-/// See [`ConsoleFields`].
-#[derive(Debug, Default)]
-struct FileFields(DefaultFields);
-
-impl<'writer> FormatFields<'writer> for FileFields {
+impl<'writer, const FILE: bool> FormatFields<'writer> for OutputFields<FILE> {
     fn format_fields<R: RecordFields>(&self, writer: Writer<'writer>, fields: R) -> fmt::Result {
         self.0.format_fields(writer, fields)
     }
@@ -175,6 +165,8 @@ where
 
 /// Dropping the guard flushes and shuts down background workers, but drop cannot report shutdown
 /// errors; call [`LoggerGuard::shutdown`] when shutdown failures should be surfaced.
+/// Release any lock on the configured console stream before flushing or shutting down, including on
+/// drop. The caller waits for the worker, which needs the same lock.
 #[derive(Debug)]
 #[must_use = "dropping the guard shuts down the logger workers"]
 pub struct LoggerGuard {
@@ -196,17 +188,14 @@ impl LoggerGuard {
         self.workers.iter().map(LoggerWorkerGuard::dropped_count).sum()
     }
 
-    /// Waits until all log messages queued before this call have been written by the background workers.
+    /// Waits for the background workers to process earlier messages and flush their sinks.
+    /// Sink I/O errors are discarded.
     ///
     /// # Errors
     ///
     /// Fails if a worker thread has panicked.
     pub fn flush(&self) -> anyhow::Result<()> {
-        for worker in &self.workers {
-            worker.flush()?;
-        }
-
-        Ok(())
+        self.workers.iter().try_for_each(LoggerWorkerGuard::flush)
     }
 
     /// # Errors
@@ -214,11 +203,7 @@ impl LoggerGuard {
     /// Fails at the first worker thread that panicked; the remaining workers are still shut down when the
     /// guard drops.
     pub fn shutdown(mut self) -> anyhow::Result<()> {
-        for worker in &mut self.workers {
-            worker.shutdown()?;
-        }
-
-        Ok(())
+        self.workers.iter_mut().try_for_each(LoggerWorkerGuard::shutdown)
     }
 }
 
@@ -273,7 +258,7 @@ where
         logger_guard.workers.push(worker);
         layers.push(
             tracing_subscriber::fmt::layer()
-                .fmt_fields(ConsoleFields::default())
+                .fmt_fields(OutputFields::<false>::default())
                 .with_timer(timer)
                 .with_writer(writer)
                 .with_ansi(resolve_ansi(console_options.ansi, console_options.stream))
@@ -289,7 +274,7 @@ where
         logger_guard.workers.push(worker);
         layers.push(
             tracing_subscriber::fmt::layer()
-                .fmt_fields(FileFields::default())
+                .fmt_fields(OutputFields::<true>::default())
                 .event_format(TargetPrefixedFormat(format::Format::default().with_timer(timer)))
                 .with_writer(writer)
                 .with_ansi(false)
