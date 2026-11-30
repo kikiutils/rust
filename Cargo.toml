@@ -147,6 +147,7 @@ default = []
 # Enables every feature.
 full = [
   "atomic-enum-cell",
+  "env",
   "global-allocator",
   "logger",
   "signal",
@@ -160,6 +161,7 @@ full = [
 
 # Define features here.
 atomic-enum-cell = ["dep:anyhow"]
+env = ["dep:anyhow"]
 global-allocator = [
   "dep:mimalloc",
   "dep:tikv-jemallocator",

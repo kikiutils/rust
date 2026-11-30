@@ -1,6 +1,8 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod atomic;
+#[cfg(feature = "env")]
+pub mod env;
 #[cfg(feature = "global-allocator")]
 pub mod global_allocator;
 #[cfg(feature = "logger")]

@@ -24,6 +24,7 @@ No features are enabled by default.
 | --- | --- |
 | `full` | Every feature below |
 | `atomic-enum-cell` | `AtomicEnumCell`, an atomic cell for `u8`-backed enums |
+| `env` | `required` and `required_parse` for environment variables that must be set and non-empty |
 | `global-allocator` | A `GlobalAllocator` alias for the platform's preferred allocator |
 | `logger` | A `tracing` layer with background console output and per-target file output |
 | `signal` | `wait_for_shutdown_signal` for the platform's shutdown signals |
