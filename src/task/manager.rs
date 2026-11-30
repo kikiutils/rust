@@ -23,6 +23,18 @@ pub enum ShutdownOutcome {
     Forced(crate::signal::ShutdownSignal),
 }
 
+#[cfg(feature = "signal")]
+impl ShutdownOutcome {
+    /// [`std::process::exit`] runs no destructors, so `before_exit` has to flush queued work such as logs.
+    /// 130 is the shell's SIGINT status (128 + 2), used whatever the outcome.
+    pub fn exit_unless_completed(self, before_exit: impl FnOnce(Self)) {
+        if self != Self::Completed {
+            before_exit(self);
+            std::process::exit(130);
+        }
+    }
+}
+
 /// Tracks spawned tasks and hands each [`spawn_with_token`](Self::spawn_with_token) task a child of
 /// one root token, so [`cancel`](Self::cancel) also reaches tasks spawned afterwards until
 /// [`reopen`](Self::reopen).
@@ -98,6 +110,20 @@ impl TaskManager {
                 Err(_) => ShutdownOutcome::TimedOut,
             }),
         }
+    }
+
+    #[cfg(all(feature = "logger", feature = "signal"))]
+    pub async fn shutdown_on_signal_or_exit(
+        &self,
+        grace: Duration,
+        logger_guard: &crate::logger::LoggerGuard,
+    ) -> std::io::Result<()> {
+        self.shutdown_on_signal(grace).await?.exit_unless_completed(|outcome| {
+            tracing::warn!(?outcome, "shutdown did not complete");
+            let _ = logger_guard.flush();
+        });
+
+        Ok(())
     }
 
     pub fn is_cancelled(&self) -> bool {
