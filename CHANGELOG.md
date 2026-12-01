@@ -1,5 +1,46 @@
 # Changelog
 
+## v1.1.1
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.1.0...v1.1.1)
+
+### 🔥 Performance
+
+- **logger:** Reduce allocations in log formatting and file routing ([939c024](https://github.com/kikiutils/rust/commit/939c024))
+- **logger:** Share the UTC timestamp cache across offset formats ([1a594bd](https://github.com/kikiutils/rust/commit/1a594bd))
+- **task:** Avoid allocating a parent token for standalone managers ([9bbc144](https://github.com/kikiutils/rust/commit/9bbc144))
+- **signal:** Poll registered shutdown listeners directly ([6c28a04](https://github.com/kikiutils/rust/commit/6c28a04))
+
+### 🩹 Fixes
+
+- **scripts:** Decide unused-import removal per file in fix.sh ([e0e79c3](https://github.com/kikiutils/rust/commit/e0e79c3))
+- **task:** Release the manager lock before waking cancellation waiters ([711029c](https://github.com/kikiutils/rust/commit/711029c))
+- **scripts:** Disable Cargo colors in checks and correct the updater user agent ([4c4dd74](https://github.com/kikiutils/rust/commit/4c4dd74))
+- **logger:** Avoid retaining excess capacity in trimmed environment values ([532027d](https://github.com/kikiutils/rust/commit/532027d))
+
+### 💅 Refactors
+
+- **scripts:** Simplify unused-import handling in fix.sh ([4ae070c](https://github.com/kikiutils/rust/commit/4ae070c))
+- **logger:** Simplify option parsing and layer setup ([94d4e8d](https://github.com/kikiutils/rust/commit/94d4e8d))
+- **logger:** Simplify output filters and file routing ([4bc2be1](https://github.com/kikiutils/rust/commit/4bc2be1))
+
+### 📖 Documentation
+
+- Clarify Unix signal handling and environment parse errors ([b40e733](https://github.com/kikiutils/rust/commit/b40e733))
+
+### 🏡 Chore
+
+- Update `upgrade-dependencies.sh` ([472b6d3](https://github.com/kikiutils/rust/commit/472b6d3))
+- Retain symbols and line tables for benchmarks ([d04d928](https://github.com/kikiutils/rust/commit/d04d928))
+
+### 🤖 CI
+
+- Include ignored tests in coverage runs ([3212d70](https://github.com/kikiutils/rust/commit/3212d70))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.1.0
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.0.2...v1.1.0)
