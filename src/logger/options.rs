@@ -343,11 +343,15 @@ impl<F: Fn(&str) -> Option<String>> EnvReader<F> {
     }
 
     fn value(&self, key: &str) -> Option<String> {
-        let mut value = (self.0)(key)?;
-        value.truncate(value.trim_end().len());
-        let leading = value.len() - value.trim_start().len();
-        value.drain(..leading);
-        (!value.is_empty()).then_some(value)
+        let value = (self.0)(key)?;
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else if trimmed.len() == value.capacity() {
+            Some(value)
+        } else {
+            Some(trimmed.to_owned())
+        }
     }
 }
 
