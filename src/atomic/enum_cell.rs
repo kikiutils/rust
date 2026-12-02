@@ -10,9 +10,8 @@ use std::{
 
 use anyhow::ensure;
 
-/// `Into<u8>` and `TryFrom<u8>` must round-trip every value; otherwise every method that returns the
-/// stored value as `T`, including the error paths of [`ensure`](Self::ensure) and
-/// [`try_transition`](Self::try_transition), panics.
+/// `Into<u8>` and `TryFrom<u8>` must round-trip every value. Reading an undecodable byte as `T`
+/// panics, including when constructing an error.
 pub struct AtomicEnumCell<T> {
     _marker: PhantomData<T>,
     inner: AtomicU8,
@@ -92,9 +91,8 @@ impl<T: Copy + Into<u8> + TryFrom<u8>> AtomicEnumCell<T> {
             })
     }
 
-    /// Atomically replaces the value with `f(current)` unless `f` returns `None`, returning
-    /// `Ok(previous)` or `Err(current)`. `f` may run several times under contention, so it must be
-    /// free of side effects.
+    /// Returns `Ok(previous)` after an update or `Err(current)` when `f` returns `None`.
+    /// Contention can cause repeated calls to `f` for a single update.
     pub fn try_update<F: FnMut(T) -> Option<T>>(&self, mut f: F) -> anyhow::Result<T, T> {
         self.inner
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |raw| {
@@ -168,26 +166,24 @@ mod tests {
     }
 
     #[test]
-    fn ensure_evaluates_message_only_on_mismatch() {
+    fn ensure_evaluates_message_only_on_mismatch() -> anyhow::Result<()> {
         let cell = AtomicEnumCell::new(TestState::Done);
 
-        assert!(
-            cell.ensure(TestState::Done, |_| panic!("message must not be evaluated on success"))
-                .is_ok()
-        );
+        cell.ensure(TestState::Done, |_| panic!("message must not be evaluated on success"))?;
 
         let error = cell
             .ensure(TestState::Ready, |actual| format!("actual: {actual:?}"))
             .expect_err("mismatched state should fail");
 
         assert_eq!(error.to_string(), "actual: Done");
+        Ok(())
     }
 
     #[test]
     fn try_transition_updates_only_when_current_value_matches() {
         let cell = AtomicEnumCell::new(TestState::Init);
 
-        assert!(cell.try_transition(TestState::Init, TestState::Ready).is_ok());
+        assert_eq!(cell.try_transition(TestState::Init, TestState::Ready), Ok(()));
         assert_eq!(cell.get(), TestState::Ready);
 
         let error = cell

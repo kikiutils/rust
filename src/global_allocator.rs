@@ -1,5 +1,4 @@
-//! [`GlobalAllocator`] is jemalloc on Linux, mimalloc on Windows, and the system allocator elsewhere. Enabling
-//! the feature does not install it; the binary still declares
+//! To install the allocator, the binary declares
 //! `#[global_allocator] static GLOBAL: GlobalAllocator = GlobalAllocator;`.
 
 #[cfg(not(any(windows, target_os = "linux")))]
