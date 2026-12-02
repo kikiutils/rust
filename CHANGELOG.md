@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.2.0
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.1.2...v1.2.0)
+
+### 🚀 Enhancements
+
+- **logger:** Add file target limit and pool file write buffers ([f7facf2](https://github.com/kikiutils/rust/commit/f7facf2))
+
+### 🏡 Chore
+
+- **cargo:** Configure one-hour publish age ([a862ef6](https://github.com/kikiutils/rust/commit/a862ef6))
+- Lint code ([092868b](https://github.com/kikiutils/rust/commit/092868b))
+
+### ✅ Tests
+
+- **logger:** Cover file routing limits and shutdown flushing ([fa72d26](https://github.com/kikiutils/rust/commit/fa72d26))
+- **task:** Cover SIGINT delivery and critical task abortion ([9f26f99](https://github.com/kikiutils/rust/commit/9f26f99))
+- Cover required environment values and public trait bounds ([9ff8bf8](https://github.com/kikiutils/rust/commit/9ff8bf8))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.1.2
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.1.1...v1.1.2)
