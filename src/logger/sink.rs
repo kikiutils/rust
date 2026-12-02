@@ -9,6 +9,7 @@ use std::{
         BufWriter,
         Write,
     },
+    mem,
 };
 
 use foldhash::HashMap;
@@ -16,17 +17,21 @@ use pathkit::{
     Path,
     sync_fs_ops::SyncFsOps,
 };
-use tracing_subscriber::fmt::writer::EitherWriter;
+use tracing_subscriber::fmt::writer::{
+    EitherWriter,
+    OptionalWriter,
+};
 
 use super::options::LoggerConsoleStream;
 
 /// One buffer serves every console event, so it is sized for full batches: compared with std's 8 KiB default
 /// it cuts write syscalls about eightfold and is faster for long lines.
 const CONSOLE_BUFFER_CAPACITY: usize = 64 * 1024;
-const DEFAULT_LOG_KEY: &str = "_default";
+// Small file sets keep their buffers across batches to avoid recycling them on every flush.
+const DIRECT_FLUSH_LIMIT: usize = 32;
 pub(super) const DROPPED_NOTICE_TARGET: &str = "kikiutils::logger";
 const FALLBACK_FILE_INDEX: usize = 0;
-const FALLBACK_LOG_KEY: &str = "_fallback";
+const FALLBACK_FILE: &str = "_fallback.log";
 pub(super) const TARGET_SEPARATOR: u8 = 0;
 
 pub(super) trait LogSink: Send + 'static {
@@ -39,44 +44,67 @@ pub(super) trait LogSink: Send + 'static {
     }
 }
 
-pub(super) struct ConsoleSink {
-    writer: BufWriter<EitherWriter<io::Stdout, io::Stderr>>,
-}
-
-impl LogSink for ConsoleSink {
+impl LogSink for BufWriter<EitherWriter<io::Stdout, io::Stderr>> {
     fn flush(&mut self) {
-        let _ = self.writer.flush();
+        let _ = Write::flush(self);
     }
 
     fn write_event(&mut self, event: &[u8]) {
-        let _ = self.writer.write_all(event);
+        let _ = self.write_all(event);
     }
 }
 
-impl ConsoleSink {
-    pub(super) fn new(stream: LoggerConsoleStream) -> Self {
-        let writer = match stream {
-            LoggerConsoleStream::Stdout => EitherWriter::A(io::stdout()),
-            LoggerConsoleStream::Stderr => EitherWriter::B(io::stderr()),
-        };
+pub(super) fn console_sink(stream: LoggerConsoleStream) -> impl LogSink {
+    let writer = match stream {
+        LoggerConsoleStream::Stdout => EitherWriter::A(io::stdout()),
+        LoggerConsoleStream::Stderr => EitherWriter::B(io::stderr()),
+    };
 
-        Self {
-            writer: BufWriter::with_capacity(CONSOLE_BUFFER_CAPACITY, writer),
-        }
-    }
+    BufWriter::with_capacity(CONSOLE_BUFFER_CAPACITY, writer)
+}
+
+// A zero-capacity writer keeps its file open between batches. A pooled buffer has no file attached.
+type FileWriter = BufWriter<OptionalWriter<File>>;
+
+// Both buffers are empty. Keep the open file at its index while exchanging only its buffer.
+fn replace_buffer(file: &mut FileWriter, mut replacement: FileWriter) -> FileWriter {
+    mem::swap(file.get_mut(), replacement.get_mut());
+    mem::replace(file, replacement)
 }
 
 pub(super) struct FileSink {
     base_dir: Path,
-    files: Vec<BufWriter<File>>,
-    path_indexes: HashMap<Path, usize>,
+    // A small flush keeps these buffers attached. They must still be visited when the file set grows.
+    buffered_files: Vec<usize>,
+    files: Vec<FileWriter>,
+    max_targets: usize,
+    path_indexes: HashMap<Box<str>, usize>,
+    spare_buffers: Vec<FileWriter>,
     target_indexes: HashMap<Box<[u8]>, usize>,
 }
 
 impl LogSink for FileSink {
     fn flush(&mut self) {
-        for file in &mut self.files {
-            let _ = file.flush();
+        // File::flush is a no-op on Unix and Windows. Flush buffered files in open order for
+        // aliased paths, and keep failed writes pending even if that target receives no more events.
+        if cfg!(any(unix, windows)) && self.files.len() > DIRECT_FLUSH_LIMIT {
+            self.buffered_files.sort_unstable();
+            self.buffered_files.retain(|&index| {
+                let file = &mut self.files[index];
+                if file.flush().is_err() {
+                    return true;
+                }
+
+                self.spare_buffers.push(replace_buffer(
+                    file,
+                    BufWriter::with_capacity(0, OptionalWriter::none()),
+                ));
+                false
+            });
+        } else {
+            for file in &mut self.files {
+                let _ = file.flush();
+            }
         }
     }
 
@@ -99,16 +127,18 @@ impl LogSink for FileSink {
 }
 
 impl FileSink {
-    pub(super) fn new(base_dir: Path) -> anyhow::Result<Self> {
+    pub(super) fn new(base_dir: Path, max_targets: Option<usize>) -> anyhow::Result<Self> {
         base_dir.create_dir_all_sync()?;
-        let fallback_key = Path::from(FALLBACK_LOG_KEY);
-        let fallback = open_file(&base_dir, &fallback_key)?;
+        let fallback = open_file(&base_dir, FALLBACK_FILE)?;
 
         Ok(Self {
             base_dir,
+            buffered_files: Vec::new(),
             files: vec![fallback],
+            max_targets: max_targets.unwrap_or(usize::MAX),
             // A target named `_fallback` must share the fallback handle.
-            path_indexes: [(fallback_key, FALLBACK_FILE_INDEX)].into_iter().collect(),
+            path_indexes: [(FALLBACK_FILE.into(), FALLBACK_FILE_INDEX)].into_iter().collect(),
+            spare_buffers: Vec::new(),
             target_indexes: HashMap::default(),
         })
     }
@@ -119,12 +149,28 @@ impl FileSink {
             None => self.resolve_target(target),
         };
 
-        let _ = self.files[index].write_all(line);
+        let file = &mut self.files[index];
+        if file.capacity() == 0 {
+            let buffer = self
+                .spare_buffers
+                .pop()
+                .unwrap_or_else(|| BufWriter::new(OptionalWriter::none()));
+            drop(replace_buffer(file, buffer));
+            if cfg!(any(unix, windows)) {
+                self.buffered_files.push(index);
+            }
+        }
+
+        let _ = file.write_all(line);
     }
 
     /// Open failures are cached as the fallback file.
     fn resolve_target(&mut self, target: &[u8]) -> usize {
-        let path = target_key(&String::from_utf8_lossy(target));
+        if self.target_indexes.len() == self.max_targets {
+            return FALLBACK_FILE_INDEX;
+        }
+
+        let path = target_filename(&String::from_utf8_lossy(target));
         let index = match self.path_indexes.entry(path) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => match open_file(&self.base_dir, entry.key()) {
@@ -142,14 +188,14 @@ impl FileSink {
     }
 }
 
-fn open_file(base_dir: &Path, key: &Path) -> io::Result<BufWriter<File>> {
-    let path = base_dir / key.with_added_extension("log");
+fn open_file(base_dir: &Path, name: &str) -> io::Result<FileWriter> {
+    let path = base_dir / name;
     path.create_parent_dir_all_sync()?;
     path.open_with_options_sync(OpenOptions::new().create(true).append(true))
-        .map(BufWriter::new)
+        .map(|file| BufWriter::with_capacity(0, OptionalWriter::some(file)))
 }
 
-fn target_key(target: &str) -> Path {
+fn target_filename(target: &str) -> Box<str> {
     let mut key = String::new();
     for segment in target.split("::") {
         let segment = segment.trim_matches('.');
@@ -171,10 +217,11 @@ fn target_key(target: &str) -> Path {
     }
 
     if key.is_empty() {
-        key.push_str(DEFAULT_LOG_KEY);
+        return "_default.log".into();
     }
 
-    Path::from(key)
+    key.push_str(".log");
+    key.into_boxed_str()
 }
 
 #[cfg(test)]
@@ -195,22 +242,32 @@ mod tests {
     fn file_sink_routes_events_by_target() -> anyhow::Result<()> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let base_dir = path!(env::temp_dir()) / format!("kikiutils-logger-file-sink-{nanos}");
-        let mut sink = FileSink::new(base_dir.clone())?;
+        let mut sink = FileSink::new(base_dir.clone(), None)?;
 
         sink.write_event(b"x\0first\n");
         // `x.log` is a file, so `x.log/y.log` cannot be created under it.
         sink.write_event(b"x.log::y\0second\n");
         // Maps to the same key as `x`, so it must append through the same handle in order.
         sink.write_event(b"::x::\0third\n");
+        sink.flush();
+        for target in 0..40 {
+            sink.write_event(format!("target{target}\0warm\n").as_bytes());
+        }
         sink.write_notice(b"notice\n");
         sink.flush();
 
+        sink.write_event(b"new\0fourth\n");
+        sink.write_event(b"x\0fifth\n");
+        sink.flush();
+
+        let new_target = (&base_dir / "new.log").read_to_string_sync()?;
         let routed = (&base_dir / "x.log").read_to_string_sync()?;
         let fallback = (&base_dir / "_fallback.log").read_to_string_sync()?;
         let notice = (&base_dir / "kikiutils" / "logger.log").read_to_string_sync()?;
         base_dir.remove_dir_all_sync()?;
 
-        assert_eq!(routed, "first\nthird\n");
+        assert_eq!(new_target, "fourth\n");
+        assert_eq!(routed, "first\nthird\nfifth\n");
         assert_eq!(fallback, "second\n");
         assert_eq!(notice, "notice\n");
 
@@ -218,13 +275,17 @@ mod tests {
     }
 
     #[test]
-    fn target_key_sanitizes_and_preserves_module_hierarchy() {
-        assert_eq!(target_key("app::endpoint::status"), path!("app/endpoint/status"));
-        assert_eq!(target_key("../bad::target?"), path!("_bad/target_"));
-        // Windows separators and drive prefixes must not escape the segment either.
-        assert_eq!(target_key("..\\x::C:"), path!("_x/C_"));
-        assert_eq!(target_key("...::"), path!("_default"));
-        assert_eq!(target_key(""), path!("_default"));
-        assert_eq!(target_key("日誌::é"), path!("__/_"));
+    fn target_filename_sanitizes_and_preserves_module_hierarchy() {
+        for (target, name) in [
+            ("app::endpoint::status", "app/endpoint/status.log"),
+            ("../bad::target?", "_bad/target_.log"),
+            // Windows separators and drive prefixes must stay inside the segment.
+            ("..\\x::C:", "_x/C_.log"),
+            ("...::", "_default.log"),
+            ("", "_default.log"),
+            ("日誌::é", "__/_.log"),
+        ] {
+            assert_eq!(&*target_filename(target), name);
+        }
     }
 }

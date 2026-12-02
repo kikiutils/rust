@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     env,
+    ffi::OsString,
     fmt,
     num::NonZeroUsize,
 };
@@ -23,6 +24,7 @@ const ENV_LOGGER_CONSOLE_TARGET: &str = "LOGGER_CONSOLE_TARGET";
 const ENV_LOGGER_FILE_DIR: &str = "LOGGER_FILE_DIR";
 const ENV_LOGGER_FILE_ENABLED: &str = "LOGGER_FILE_ENABLED";
 const ENV_LOGGER_FILE_FILTER: &str = "LOGGER_FILE_FILTER";
+const ENV_LOGGER_FILE_MAX_TARGETS: &str = "LOGGER_FILE_MAX_TARGETS";
 const ENV_LOGGER_QUEUE_CAPACITY: &str = "LOGGER_QUEUE_CAPACITY";
 const ENV_LOGGER_QUEUE_FULL_POLICY: &str = "LOGGER_QUEUE_FULL_POLICY";
 const ENV_LOGGER_TIMESTAMP_OFFSET: &str = "LOGGER_TIMESTAMP_OFFSET";
@@ -67,7 +69,7 @@ pub enum LoggerQueueFullPolicy {
     Block,
     /// Dropped events are counted in [`LoggerGuard::dropped_count`](super::LoggerGuard::dropped_count).
     /// While the worker runs, it also reports them after its next batch with a `WARN kikiutils::logger`
-    /// line, written to the console stream or to `{base_dir}/kikiutils/logger.log`.
+    /// line, routed as the `kikiutils::logger` target on each output.
     #[default]
     DropNewest,
 }
@@ -113,14 +115,19 @@ impl LoggerConsoleOutputOptions {
 
 /// Splits output by event target: `a::b::c` is written to `{base_dir}/a/b/c.log`, with characters other than
 /// ASCII alphanumerics, `-`, `_` and `.` replaced by `_`. An empty target goes to `_default.log`, and a target
-/// whose file cannot be opened goes to `_fallback.log`. The worker keeps each target's routing decision
-/// and each opened file until it stops. A NUL byte in a target terminates its routing prefix.
+/// whose file cannot be opened goes to `_fallback.log`. The worker keeps admitted targets' routes and
+/// open files until it stops. A NUL byte in a target terminates its routing prefix.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LoggerFileOutputOptions {
     pub base_dir: Path,
     /// [`EnvFilter`](tracing_subscriber::EnvFilter) directives, e.g. `info` or `info,hyper=warn`.
     pub filter: String,
+    /// Maximum distinct routing prefixes admitted during the worker's lifetime, unlimited by default.
+    /// Aliases and failed opens each count. Once full, new prefixes go directly to `_fallback.log`
+    /// without being cached. Zero sends every event there.
+    /// A starting budget of 128 permits up to 129 open log files, including the pre-opened fallback.
+    pub max_targets: Option<usize>,
 }
 
 impl LoggerFileOutputOptions {
@@ -128,10 +135,13 @@ impl LoggerFileOutputOptions {
         Self {
             base_dir: base_dir.into(),
             filter: DEFAULT_FILTER.to_owned(),
+            max_targets: None,
         }
     }
 
     setter!(with_filter, filter: impl Into<String> => filter.into());
+
+    setter!(with_max_targets, max_targets: usize => Some(max_targets));
 }
 
 /// Each output gets its own queue.
@@ -212,6 +222,7 @@ impl LoggerInitOptions {
     /// - `LOGGER_FILE_DIR`: required for file output
     /// - `LOGGER_FILE_ENABLED`: a boolean, defaults to true when `LOGGER_FILE_DIR` is set
     /// - `LOGGER_FILE_FILTER`: file filter directives, overrides `RUST_LOG`
+    /// - `LOGGER_FILE_MAX_TARGETS`: a non-negative integer, unlimited when unset
     /// - `LOGGER_QUEUE_CAPACITY`: a positive integer up to [`LoggerQueueOptions::MAX_CAPACITY`]
     /// - `LOGGER_QUEUE_FULL_POLICY`: `block` or `drop_newest`
     /// - `LOGGER_TIMESTAMP_OFFSET`: a boolean
@@ -228,10 +239,10 @@ impl LoggerInitOptions {
     /// Same as [`from_env`](Self::from_env), but every output uses `default_filter` instead of `info`
     /// when `RUST_LOG` is unset.
     pub fn from_env_with_default_filter(default_filter: &str) -> anyhow::Result<Self> {
-        Self::from_lookup(|key| env::var(key).ok(), default_filter)
+        Self::from_lookup(|key| env::var_os(key), default_filter)
     }
 
-    fn from_lookup(lookup: impl Fn(&str) -> Option<String>, default_filter: &str) -> anyhow::Result<Self> {
+    fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>, default_filter: &str) -> anyhow::Result<Self> {
         let env = EnvReader(lookup);
         let default_filter = env
             .value(ENV_LOG_FILTER)
@@ -271,6 +282,7 @@ impl LoggerInitOptions {
                 filter: env
                     .value(ENV_LOGGER_FILE_FILTER)
                     .unwrap_or_else(|| default_filter.into_owned()),
+                max_targets: env.optional_usize(ENV_LOGGER_FILE_MAX_TARGETS)?,
             })
         } else {
             None
@@ -322,9 +334,25 @@ impl LoggerTimestampOptions {
 
 struct EnvReader<F>(F);
 
-impl<F: Fn(&str) -> Option<String>> EnvReader<F> {
+impl<F: Fn(&str) -> Option<OsString>> EnvReader<F> {
     fn bool(&self, key: &str, default: bool) -> anyhow::Result<bool> {
         self.parse(key, "a boolean value", default, parse_bool)
+    }
+
+    fn optional_usize(&self, key: &str) -> anyhow::Result<Option<usize>> {
+        let raw = (self.0)(key).unwrap_or_default();
+        let value = raw
+            .to_str()
+            .ok_or_else(|| anyhow!("{key} is not valid Unicode"))?
+            .trim();
+        if value.is_empty() {
+            return Ok(None);
+        }
+
+        value
+            .parse()
+            .map(Some)
+            .map_err(|_| anyhow!("{key} must be a non-negative integer"))
     }
 
     fn parse<T>(
@@ -343,7 +371,7 @@ impl<F: Fn(&str) -> Option<String>> EnvReader<F> {
     }
 
     fn value(&self, key: &str) -> Option<String> {
-        let value = (self.0)(key)?;
+        let value = (self.0)(key)?.into_string().ok()?;
         let trimmed = value.trim();
         if trimmed.is_empty() {
             None
@@ -428,7 +456,7 @@ mod tests {
                 pairs
                     .iter()
                     .find(|(pair_key, _)| *pair_key == key)
-                    .map(|(_, value)| (*value).to_owned())
+                    .map(|(_, value)| (*value).into())
             },
             default_filter,
         )
@@ -442,6 +470,7 @@ mod tests {
             (ENV_LOGGER_FILE_ENABLED, "true"),
             (ENV_LOGGER_FILE_DIR, "env-logs"),
             (ENV_LOGGER_FILE_FILTER, "trace"),
+            (ENV_LOGGER_FILE_MAX_TARGETS, " 64 "),
         ])?;
 
         let console = options.console_output.expect("console output should be enabled");
@@ -451,6 +480,7 @@ mod tests {
         assert_eq!(console.stream, LoggerConsoleStream::Stderr);
         assert_eq!(file.base_dir, path!("env-logs"));
         assert_eq!(file.filter, "trace");
+        assert_eq!(file.max_targets, Some(64));
 
         let options = from_pairs(&[(ENV_LOG_FILTER, "  ")])?;
         let console = options.console_output.expect("console output should be enabled");
@@ -466,6 +496,7 @@ mod tests {
 
         assert_eq!(console.filter, "warn,app=info");
         assert_eq!(file.filter, "warn,app=info");
+        assert_eq!(file.max_targets, None);
 
         let options = from_pairs_with_default_filter(&[(ENV_LOG_FILTER, "debug")], "warn,app=info")?;
         assert_eq!(
@@ -573,6 +604,7 @@ mod tests {
 
     #[test]
     fn from_env_rejects_invalid_values() {
+        assert!(from_pairs(&[(ENV_LOGGER_FILE_DIR, "env-logs"), (ENV_LOGGER_FILE_MAX_TARGETS, "-1")]).is_err());
         for (key, value) in [
             (ENV_LOGGER_FILE_ENABLED, "true"),
             (ENV_LOGGER_CONSOLE_STREAM, "stdin"),
@@ -587,5 +619,22 @@ mod tests {
         ] {
             assert!(from_pairs(&[(key, value)]).is_err(), "{key}={value:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_file_limit_fails_configuration() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let result = LoggerInitOptions::from_lookup(
+            |key| match key {
+                ENV_LOGGER_FILE_DIR => Some("env-logs".into()),
+                ENV_LOGGER_FILE_MAX_TARGETS => Some(OsString::from_vec(vec![b'1', 0xa0])),
+                _ => None,
+            },
+            DEFAULT_FILTER,
+        );
+
+        assert!(result.is_err_and(|error| error.to_string().contains(ENV_LOGGER_FILE_MAX_TARGETS)));
     }
 }

@@ -166,7 +166,7 @@ fn dropping_guard_flushes_and_later_events_do_not_block() -> anyhow::Result<()> 
     let (layer, logger_guard) = build_logger(
         LoggerInitOptions::default()
             .without_console_output()
-            .with_file_output(LoggerFileOutputOptions::new(log_dir.clone()))
+            .with_file_output(LoggerFileOutputOptions::new(log_dir.clone()).with_max_targets(1))
             .with_queue(
                 LoggerQueueOptions::default()
                     .with_capacity(NonZeroUsize::MIN)
@@ -177,6 +177,8 @@ fn dropping_guard_flushes_and_later_events_do_not_block() -> anyhow::Result<()> 
     let subscriber = Registry::default().with(layer);
     tracing::subscriber::with_default(subscriber, || {
         event!(target: "scoped::drop", Level::INFO, "before drop");
+        event!(target: "::scoped::drop::", Level::INFO, "overflow alias");
+        event!(target: "scoped::drop", Level::INFO, "admitted again");
         drop(logger_guard);
         // The worker is gone, so a blocking queue must fail fast instead of waiting forever.
         event!(target: "scoped::drop", Level::INFO, "after drop");
@@ -184,9 +186,16 @@ fn dropping_guard_flushes_and_later_events_do_not_block() -> anyhow::Result<()> 
     });
 
     let content = (&log_dir / "scoped" / "drop.log").read_to_string_sync()?;
+    let fallback = (&log_dir / "_fallback.log").read_to_string_sync()?;
     log_dir.remove_dir_all_sync()?;
-    assert!(content.ends_with(" INFO scoped::drop: before drop\n"), "{content:?}");
-    assert_eq!(content.lines().count(), 1, "{content:?}");
+    assert!(content.contains(" INFO scoped::drop: before drop\n"), "{content:?}");
+    assert!(content.ends_with(" INFO scoped::drop: admitted again\n"), "{content:?}");
+    assert_eq!(content.lines().count(), 2, "{content:?}");
+    assert!(
+        fallback.ends_with(" INFO ::scoped::drop::: overflow alias\n"),
+        "{fallback:?}"
+    );
+    assert_eq!(fallback.lines().count(), 1, "{fallback:?}");
 
     Ok(())
 }

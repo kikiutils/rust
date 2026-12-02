@@ -62,9 +62,9 @@ use self::{
         LoggerQueueOptions,
     },
     sink::{
-        ConsoleSink,
         FileSink,
         TARGET_SEPARATOR,
+        console_sink,
     },
     timer::LoggerTimer,
     worker::{
@@ -208,16 +208,21 @@ where
         .map(|file| parse_filter(&file.filter, "file").map(|filter| (file, filter)))
         .transpose()?;
 
-    let timer = LoggerTimer::new(options.timestamp);
-    let mut layers = Vec::<BoxedLayer<S>>::new();
     let mut logger_guard = LoggerGuard {
         workers: Vec::with_capacity(usize::from(console.is_some()) + usize::from(file.is_some())),
     };
 
+    // An empty Vec layer would also silence the caller's other layers.
+    if console.is_none() && file.is_none() {
+        return Ok((layer::Identity::new().boxed(), logger_guard));
+    }
+
+    let timer = LoggerTimer::new(options.timestamp);
+    let mut layers = Vec::<BoxedLayer<S>>::new();
     if let Some((console_options, filter)) = console {
         let (writer, worker) = spawn_worker(
             "kikiutils-logger-console",
-            ConsoleSink::new(console_options.stream),
+            console_sink(console_options.stream),
             options.queue,
             timer,
         )?;
@@ -236,7 +241,8 @@ where
     }
 
     if let Some((file_options, filter)) = file {
-        let sink = FileSink::new(file_options.base_dir).context("failed to initialize file log writer")?;
+        let sink = FileSink::new(file_options.base_dir, file_options.max_targets)
+            .context("failed to initialize file log writer")?;
         let (writer, worker) = spawn_worker("kikiutils-logger-file", sink, options.queue, timer)?;
         logger_guard.workers.push(worker);
         layers.push(
@@ -248,11 +254,6 @@ where
                 .with_filter(filter.and(AskEachTimeFilter))
                 .boxed(),
         );
-    }
-
-    // An empty `Vec` layer disables every callsite, which would also silence the caller's other layers.
-    if layers.is_empty() {
-        return Ok((layer::Identity::new().boxed(), logger_guard));
     }
 
     Ok((layers.boxed(), logger_guard))
