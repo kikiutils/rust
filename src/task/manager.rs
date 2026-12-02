@@ -27,7 +27,7 @@ pub enum ShutdownOutcome {
 #[cfg(feature = "signal")]
 impl ShutdownOutcome {
     /// [`std::process::exit`] runs no destructors, so `before_exit` has to flush queued work such as logs.
-    /// 130 is the shell's SIGINT status (128 + 2), used whatever the outcome.
+    /// Every incomplete shutdown uses the shell's SIGINT exit status (128 + 2).
     pub fn exit_unless_completed(self, before_exit: impl FnOnce(Self)) {
         if self != Self::Completed {
             before_exit(self);
@@ -36,9 +36,8 @@ impl ShutdownOutcome {
     }
 }
 
-/// Tracks spawned tasks and hands each [`spawn_with_token`](Self::spawn_with_token) task a child of
-/// one root token, so [`cancel`](Self::cancel) also reaches tasks spawned afterwards until
-/// [`reopen`](Self::reopen).
+/// [`cancel`](Self::cancel) reaches task tokens issued before and after cancellation, until
+/// [`reopen`](Self::reopen) starts a new generation.
 ///
 /// Clones share the same tasks and tokens. Waiting from a task spawned by this manager never
 /// completes, because the manager waits for that task too.
@@ -48,7 +47,6 @@ pub struct TaskManager {
 }
 
 struct TaskManagerInner {
-    // Keep reopened roots linked to the original parent.
     parent: Option<CancellationToken>,
     root: std::sync::Mutex<CancellationToken>,
     tracker: TaskTracker,
@@ -87,10 +85,8 @@ impl TaskManager {
         root.cancel();
     }
 
-    /// Waits until the manager is cancelled or the process receives a shutdown signal, and cancels it
-    /// on a signal. Returns the signal, or `None` if the manager was cancelled otherwise. See
-    /// [`wait_for_shutdown_signal`](crate::signal::wait_for_shutdown_signal) for how the handlers
-    /// behave afterwards.
+    /// A signal cancels the manager. An already-cancelled root takes precedence and yields `None`.
+    /// See [`wait_for_shutdown_signal`](crate::signal::wait_for_shutdown_signal) for handler lifetime.
     #[cfg(feature = "signal")]
     pub async fn cancel_on_shutdown_signal(&self) -> std::io::Result<Option<crate::signal::ShutdownSignal>> {
         let root = self.root().clone();
@@ -105,13 +101,10 @@ impl TaskManager {
         }
     }
 
-    /// Waits like [`cancel_on_shutdown_signal`](Self::cancel_on_shutdown_signal), then cancels the
-    /// manager and waits up to `grace` for its tasks. The second shutdown signal overall returns
-    /// [`ShutdownOutcome::Forced`] at once, so when the manager was cancelled without a signal, the first
-    /// signal during the grace period only requests the shutdown already in progress. That signal does
-    /// not terminate the process by itself, so the caller should exit. Only failing to register the first
-    /// wait is an error; failing to listen for later signals is ignored. Remaining tasks keep running and
-    /// stay tracked.
+    /// Waits like [`cancel_on_shutdown_signal`](Self::cancel_on_shutdown_signal), then gives tasks up
+    /// to `grace` to finish. The second observed signal returns [`ShutdownOutcome::Forced`], even if cancellation
+    /// began without a signal. The caller decides when to exit. Unfinished tasks stay tracked.
+    /// Only the initial signal wait propagates registration errors.
     ///
     /// On Windows, the system still ends the process a few seconds after
     /// [`CtrlClose`](crate::signal::ShutdownSignal::CtrlClose) or
@@ -169,9 +162,7 @@ impl TaskManager {
         self.inner.tracker.len()
     }
 
-    /// Hands out fresh tokens again after [`cancel`](Self::cancel); does nothing if the root token is
-    /// not cancelled. Calling it while a shutdown is still waiting lets new tasks keep that shutdown
-    /// waiting.
+    /// Replaces a cancelled root. Tasks started with fresh tokens can prolong an ongoing shutdown.
     pub fn reopen(&self) {
         let mut root = self.root();
         if root.is_cancelled() {
@@ -234,8 +225,7 @@ impl TaskManager {
         self.spawn(f(self.token()))
     }
 
-    /// Returns a child of the current root, cancelled by [`cancel`](Self::cancel) or the parent; a later
-    /// [`reopen`](Self::reopen) does not revive it.
+    /// Cancelling this child leaves the manager running. A later [`reopen`](Self::reopen) cannot revive it.
     pub fn token(&self) -> CancellationToken {
         self.root().child_token()
     }

@@ -1,65 +1,78 @@
-//! A separate test binary, because a signal reaches every listener in the process.
+//! A single test in its own binary keeps process-wide signals from reaching unrelated listeners.
 #![cfg(all(unix, feature = "signal", feature = "task"))]
 use std::{
     future::poll_fn,
-    pin::pin,
+    pin::{
+        Pin,
+        pin,
+    },
     process,
     task::Poll,
     time::Duration,
 };
 
 use kikiutils::{
-    signal::ShutdownSignal,
+    signal::{
+        ShutdownSignal,
+        wait_for_shutdown_signal,
+    },
     task::manager::{
         ShutdownOutcome,
         TaskManager,
     },
 };
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn send_sigterm() {
+fn send_signal(signal: &str) {
     let pid = process::id().to_string();
     assert!(
         process::Command::new("kill")
-            .args(["-TERM", &pid])
+            .args([signal, &pid])
             .status()
             .unwrap()
             .success()
     );
 }
 
-/// One test, because tests run in parallel and the signal would also reach the other one.
+async fn poll_pending(mut future: Pin<&mut impl Future>) {
+    assert!(poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx).is_pending())).await);
+}
+
 #[tokio::test]
-async fn shutdown_signal_waits_end_on_cancel_or_sigterm() {
+async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     let manager = TaskManager::new();
     let mut wait = pin!(manager.cancel_on_shutdown_signal());
     // The first poll registers the handlers, so the signal below cannot terminate the process.
-    assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+    poll_pending(wait.as_mut()).await;
     manager.cancel();
     assert_eq!(timeout(COMPLETION_TIMEOUT, wait).await.unwrap().unwrap(), None);
 
-    manager.reopen();
-    let mut wait = pin!(manager.cancel_on_shutdown_signal());
-    assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+    for (arg, expected, label) in [
+        ("-TERM", ShutdownSignal::Terminate, "SIGTERM"),
+        ("-INT", ShutdownSignal::Interrupt, "SIGINT"),
+    ] {
+        manager.reopen();
+        let mut wait = pin!(manager.cancel_on_shutdown_signal());
+        poll_pending(wait.as_mut()).await;
+        send_signal(arg);
+        let signal = timeout(COMPLETION_TIMEOUT, wait).await.unwrap().unwrap().unwrap();
+        assert_eq!(signal, expected);
+        assert_eq!(signal.to_string(), label);
+        assert!(manager.is_cancelled());
+    }
 
-    send_sigterm();
-    let signal = timeout(COMPLETION_TIMEOUT, wait).await.unwrap().unwrap();
-    assert_eq!(signal, Some(ShutdownSignal::Terminate));
-    assert!(manager.is_cancelled());
-
-    // Tasks that honour the token finish within the grace period.
     let manager = TaskManager::new();
     manager.spawn_with_token(async |token| token.cancelled().await);
     let mut shutdown = pin!(manager.shutdown_on_signal(COMPLETION_TIMEOUT));
-    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
+    poll_pending(shutdown.as_mut()).await;
     manager.cancel();
     let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
     assert_eq!(outcome, ShutdownOutcome::Completed);
     assert!(manager.is_empty());
 
-    // A task that ignores the token outlives the grace period and stays tracked.
     let manager = TaskManager::new();
     let stuck = manager.spawn(std::future::pending::<()>());
     manager.cancel();
@@ -77,47 +90,40 @@ async fn shutdown_signal_waits_end_on_cancel_or_sigterm() {
 
     // Without a signal starting the shutdown, the first signal during the grace period is not forced.
     let manager = TaskManager::new();
-    let listening = TaskManager::new();
-    let listening_token = listening.token();
+    let listening = CancellationToken::new();
+    let listening_token = listening.clone();
     manager.spawn(async move {
-        let mut wait = pin!(kikiutils::signal::wait_for_shutdown_signal());
-        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+        let mut wait = pin!(wait_for_shutdown_signal());
+        poll_pending(wait.as_mut()).await;
         listening.cancel();
         wait.await
     });
 
     manager.cancel();
     let mut shutdown = pin!(manager.shutdown_on_signal(COMPLETION_TIMEOUT));
-    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
+    poll_pending(shutdown.as_mut()).await;
     timeout(COMPLETION_TIMEOUT, listening_token.cancelled()).await.unwrap();
-    send_sigterm();
+    send_signal("-TERM");
     let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
     assert_eq!(outcome, ShutdownOutcome::Completed);
 
     // Without a signal starting the shutdown, the second signal ends the wait at once.
     let manager = TaskManager::new();
     let stuck = manager.spawn(std::future::pending::<()>());
-    let received = TaskManager::new();
-    let received_token = received.token();
-    let listening = TaskManager::new();
-    let listening_token = listening.token();
-    tokio::task::spawn(async move {
-        let mut wait = pin!(kikiutils::signal::wait_for_shutdown_signal());
-        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
-        listening.cancel();
-        wait.await.unwrap();
-        received.cancel();
-    });
+    let mut witness = pin!(wait_for_shutdown_signal());
+    poll_pending(witness.as_mut()).await;
 
     manager.cancel();
     let mut shutdown = pin!(manager.shutdown_on_signal(Duration::from_secs(60)));
-    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
-    timeout(COMPLETION_TIMEOUT, listening_token.cancelled()).await.unwrap();
-    send_sigterm();
-    timeout(COMPLETION_TIMEOUT, received_token.cancelled()).await.unwrap();
+    poll_pending(shutdown.as_mut()).await;
+    send_signal("-TERM");
+    assert_eq!(
+        timeout(COMPLETION_TIMEOUT, witness).await.unwrap().unwrap(),
+        ShutdownSignal::Terminate
+    );
     // The poll that sees the first signal also registers the listener for the second one.
-    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
-    send_sigterm();
+    poll_pending(shutdown.as_mut()).await;
+    send_signal("-TERM");
     let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
     assert_eq!(outcome, ShutdownOutcome::Forced(ShutdownSignal::Terminate));
     stuck.abort();
@@ -126,19 +132,18 @@ async fn shutdown_signal_waits_end_on_cancel_or_sigterm() {
     let manager = TaskManager::new();
     let stuck = manager.spawn(std::future::pending::<()>());
     let mut shutdown = pin!(manager.shutdown_on_signal(Duration::from_secs(60)));
-    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
-    send_sigterm();
-    // The poll that sees the first signal also registers the listener for the second one.
+    poll_pending(shutdown.as_mut()).await;
+    send_signal("-TERM");
     timeout(COMPLETION_TIMEOUT, async {
         while !manager.is_cancelled() {
-            assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
+            poll_pending(shutdown.as_mut()).await;
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
 
-    send_sigterm();
+    send_signal("-TERM");
     let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
     assert_eq!(outcome, ShutdownOutcome::Forced(ShutdownSignal::Terminate));
     stuck.abort();

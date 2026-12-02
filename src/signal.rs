@@ -9,18 +9,15 @@ use tokio::{
     signal::ctrl_c,
 };
 
+/// Unix delivers SIGINT and SIGTERM. Windows delivers the console events, including
+/// [`Interrupt`](Self::Interrupt) for Ctrl+C and [`CtrlShutdown`](Self::CtrlShutdown) for services.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShutdownSignal {
-    /// SIGINT on Unix, Ctrl+C on Windows.
     Interrupt,
-    /// SIGTERM, Unix only.
     Terminate,
-    /// Windows only.
     CtrlBreak,
-    /// The console window was closed, Windows only.
     CtrlClose,
-    /// Windows only, and only delivered to services.
     CtrlShutdown,
 }
 
@@ -37,7 +34,7 @@ impl fmt::Display for ShutdownSignal {
     }
 }
 
-/// Registers the handlers when first polled, and fails if one cannot be registered.
+/// Handlers are registered on first poll.
 ///
 /// On Unix, each handler stays installed until the process exits, even after this future is dropped.
 /// A signal with a registered handler is ignored when nothing else listens for it.

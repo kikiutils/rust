@@ -47,7 +47,6 @@ async fn shutdown_cancels_tokens_and_waits_for_tasks_spawned_during_shutdown() {
     let reported_child_cancelled = child_cancelled.clone();
     manager.spawn_with_token(async move |cancel_token| {
         cancel_token.cancelled().await;
-        // A task spawned after `cancel` gets an already cancelled token and is still waited for.
         spawning_manager.spawn_with_token(async move |child_token| {
             tokio::task::yield_now().await;
             if child_token.is_cancelled() {
@@ -151,7 +150,7 @@ fn cancellation_waiter_can_query_the_manager_when_woken() {
 }
 
 #[tokio::test]
-async fn critical_task_cancels_the_manager_when_it_returns_or_panics() {
+async fn critical_task_cancels_the_manager_on_return_panic_or_abort() {
     let manager = TaskManager::new();
     let other_task = manager.spawn_with_token(async |cancel_token| cancel_token.cancelled().await);
     manager.spawn_critical(async |_| ());
@@ -170,17 +169,24 @@ async fn critical_task_cancels_the_manager_when_it_returns_or_panics() {
     );
 
     assert!(manager.is_cancelled());
+
+    manager.reopen();
+    let critical = manager.spawn_critical(|_| pending::<()>());
+    critical.abort();
+    assert!(critical.await.unwrap_err().is_cancelled());
+    assert!(manager.is_cancelled());
 }
 
 #[tokio::test]
 async fn shutdown_with_timeout_reports_tasks_that_ignore_cancel() {
     let manager = TaskManager::new();
     manager.spawn_with_token(async |cancel_token| cancel_token.cancelled().await);
-    assert!(manager.shutdown_with_timeout(COMPLETION_TIMEOUT).await.is_ok());
+    manager.shutdown_with_timeout(COMPLETION_TIMEOUT).await.unwrap();
+    assert!(manager.is_empty());
 
     manager.reopen();
     let stuck_task = manager.spawn(pending::<()>());
-    assert!(manager.shutdown_with_timeout(PENDING_PROBE).await.is_err());
+    manager.shutdown_with_timeout(PENDING_PROBE).await.unwrap_err();
     assert!(!stuck_task.is_finished());
     assert_eq!(manager.len(), 1);
 
