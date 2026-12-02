@@ -24,8 +24,7 @@ use tracing_subscriber::fmt::writer::{
 
 use super::options::LoggerConsoleStream;
 
-/// One buffer serves every console event, so it is sized for full batches: compared with std's 8 KiB default
-/// it cuts write syscalls about eightfold and is faster for long lines.
+// A full console batch shares this buffer to reduce write syscalls for long lines.
 const CONSOLE_BUFFER_CAPACITY: usize = 64 * 1024;
 // Small file sets keep their buffers across batches to avoid recycling them on every flush.
 const DIRECT_FLUSH_LIMIT: usize = 32;
@@ -164,7 +163,6 @@ impl FileSink {
         let _ = file.write_all(line);
     }
 
-    /// Open failures are cached as the fallback file.
     fn resolve_target(&mut self, target: &[u8]) -> usize {
         if self.target_indexes.len() == self.max_targets {
             return FALLBACK_FILE_INDEX;

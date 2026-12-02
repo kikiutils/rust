@@ -75,9 +75,8 @@ use self::{
 
 type BoxedLayer<S> = Box<dyn Layer<S> + Send + Sync + 'static>;
 
-/// [`DefaultFields`] under a distinct type per output. Formatted span fields are cached by formatter type,
-/// so a shared type would let one layer reuse fields formatted with another layer's ANSI setting,
-/// including a `fmt` layer composed with [`build_logger`].
+/// Tracing caches span fields by formatter type. Distinct types isolate each output's ANSI setting
+/// from the other output and from any caller-supplied `fmt` layer.
 #[derive(Debug, Default)]
 struct OutputFields<const FILE: bool>(DefaultFields);
 
@@ -102,9 +101,8 @@ impl<S> Filter<S> for AskEachTimeFilter {
     }
 }
 
-/// Prefixes each formatted event with its target and [`TARGET_SEPARATOR`] so the file worker can route
-/// it. The normalized target is used because events bridged from the `log` crate all share the `log`
-/// callsite target.
+/// The file worker routes on the prefix. Bridged events need normalization to recover the original
+/// target from the shared `log` callsite.
 #[derive(Debug)]
 struct TargetPrefixedFormat<F>(F);
 
@@ -128,10 +126,9 @@ where
     }
 }
 
-/// Dropping the guard flushes and shuts down background workers, but drop cannot report shutdown
-/// errors; call [`LoggerGuard::shutdown`] when shutdown failures should be surfaced.
-/// Release any lock on the configured console stream before flushing or shutting down, including on
-/// drop. The caller waits for the worker, which needs the same lock.
+/// Drop flushes and joins the workers. Use [`LoggerGuard::shutdown`] to observe worker panics.
+/// Release any lock on the configured console stream before flushing, shutting down, or dropping
+/// the guard. The caller waits for the worker to acquire that lock.
 #[derive(Debug)]
 #[must_use = "dropping the guard shuts down the logger workers"]
 pub struct LoggerGuard {
@@ -172,24 +169,19 @@ impl LoggerGuard {
     }
 }
 
-/// Builds the logger layer and spawns its workers without installing a subscriber.
-///
-/// The layer works in any subscriber built on [`Registry`], since its outputs use per-layer filters.
-/// Installing the subscriber is up to the caller:
-/// [`SubscriberInitExt::try_init`](tracing_subscriber::util::SubscriberInitExt::try_init) also installs the
-/// `log` bridge, so events from the `log` crate keep reaching the logger, while
-/// `tracing::subscriber::set_global_default` does not.
+/// Spawns the workers. Per-layer filters require a subscriber built on [`Registry`].
+/// To also install the `log` bridge, install the subscriber with
+/// [`SubscriberInitExt::try_init`](tracing_subscriber::util::SubscriberInitExt::try_init).
 ///
 /// # Errors
 ///
 /// Fails before spawning any worker when the queue capacity is above
-/// [`LoggerQueueOptions::MAX_CAPACITY`] or a filter is invalid, and fails when the file output cannot
-/// create its base directory or `_fallback.log`.
+/// [`LoggerQueueOptions::MAX_CAPACITY`] or a filter is invalid. Startup also fails if a worker
+/// cannot start or the file output cannot open its fallback log.
 pub fn build_logger<S>(options: LoggerInitOptions) -> anyhow::Result<(BoxedLayer<S>, LoggerGuard)>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    // Validate everything before spawning workers so invalid options fail without side effects.
     if options.queue.capacity.get() > LoggerQueueOptions::MAX_CAPACITY {
         bail!(
             "logger queue capacity {} exceeds the maximum of {}",
@@ -259,14 +251,13 @@ where
     Ok((layers.boxed(), logger_guard))
 }
 
-/// Builds the logger with [`build_logger`] and installs it as the global subscriber, together with the
-/// `log` bridge.
+/// Installs a global subscriber with [`build_logger`]'s layer and the `log` bridge.
 ///
 /// # Errors
 ///
-/// Fails without creating directories or workers when a default subscriber is already set, either
-/// globally or scoped on the calling thread. Also fails when a `log` logger is already set; by then the file
-/// output may have created its directories, and the workers stop with the dropped guard.
+/// An active subscriber other than [`NoSubscriber`] on the calling thread causes failure before
+/// startup. An existing `log` logger can cause registration to fail after files are created.
+/// If setting the global subscriber fails, the newly installed `log` bridge remains active.
 pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
     // `tracing::dispatcher::has_been_set` also turns true after any scoped default has ended.
     if dispatcher::get_default(|dispatch| !dispatch.is::<NoSubscriber>()) {

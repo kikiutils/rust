@@ -86,7 +86,7 @@ pub enum LoggerTimeZone {
 #[non_exhaustive]
 pub struct LoggerConsoleOutputOptions {
     pub ansi: LoggerAnsiMode,
-    /// [`EnvFilter`](tracing_subscriber::EnvFilter) directives, e.g. `info` or `info,hyper=warn`.
+    /// Directives for [`EnvFilter`](tracing_subscriber::EnvFilter).
     pub filter: String,
     pub include_target: bool,
     pub stream: LoggerConsoleStream,
@@ -113,20 +113,20 @@ impl LoggerConsoleOutputOptions {
     setter!(with_stream, stream: LoggerConsoleStream);
 }
 
-/// Splits output by event target: `a::b::c` is written to `{base_dir}/a/b/c.log`, with characters other than
-/// ASCII alphanumerics, `-`, `_` and `.` replaced by `_`. An empty target goes to `_default.log`, and a target
-/// whose file cannot be opened goes to `_fallback.log`. The worker keeps admitted targets' routes and
-/// open files until it stops. A NUL byte in a target terminates its routing prefix.
+/// Each `::`-separated target segment becomes a path component. Leading and trailing dots are
+/// stripped, empty components are skipped, and characters outside ASCII letters, digits, `-_.`
+/// become underscores. The resulting path gets a `.log` suffix under `base_dir`. An empty path
+/// maps to `_default.log`. A NUL ends the routing prefix.
+/// The worker retains open files and remembers failed opens as routes to `_fallback.log`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LoggerFileOutputOptions {
     pub base_dir: Path,
-    /// [`EnvFilter`](tracing_subscriber::EnvFilter) directives, e.g. `info` or `info,hyper=warn`.
+    /// Directives for [`EnvFilter`](tracing_subscriber::EnvFilter).
     pub filter: String,
     /// Maximum distinct routing prefixes admitted during the worker's lifetime, unlimited by default.
     /// Aliases and failed opens each count. Once full, new prefixes go directly to `_fallback.log`
     /// without being cached. Zero sends every event there.
-    /// A starting budget of 128 permits up to 129 open log files, including the pre-opened fallback.
     pub max_targets: Option<usize>,
 }
 
@@ -212,32 +212,22 @@ impl LoggerInitOptions {
         self
     }
 
-    /// Reads these keys:
-    /// - `RUST_LOG`: default filter directives for all outputs
-    /// - `LOGGER_CONSOLE_ANSI`: `auto`, `always`, `never`, or a boolean
-    /// - `LOGGER_CONSOLE_ENABLED`: a boolean
-    /// - `LOGGER_CONSOLE_FILTER`: console filter directives, overrides `RUST_LOG`
-    /// - `LOGGER_CONSOLE_STREAM`: `stdout` or `stderr`
-    /// - `LOGGER_CONSOLE_TARGET`: a boolean
-    /// - `LOGGER_FILE_DIR`: required for file output
-    /// - `LOGGER_FILE_ENABLED`: a boolean, defaults to true when `LOGGER_FILE_DIR` is set
-    /// - `LOGGER_FILE_FILTER`: file filter directives, overrides `RUST_LOG`
-    /// - `LOGGER_FILE_MAX_TARGETS`: a non-negative integer, unlimited when unset
-    /// - `LOGGER_QUEUE_CAPACITY`: a positive integer up to [`LoggerQueueOptions::MAX_CAPACITY`]
-    /// - `LOGGER_QUEUE_FULL_POLICY`: `block` or `drop_newest`
-    /// - `LOGGER_TIMESTAMP_OFFSET`: a boolean
-    /// - `LOGGER_TIMESTAMP_TIME_ZONE`: `local` or `utc`
+    /// Keys: `RUST_LOG`, `LOGGER_CONSOLE_{ANSI,ENABLED,FILTER,STREAM,TARGET}`,
+    /// `LOGGER_FILE_{DIR,ENABLED,FILTER,MAX_TARGETS}`, `LOGGER_QUEUE_{CAPACITY,FULL_POLICY}`,
+    /// `LOGGER_TIMESTAMP_{OFFSET,TIME_ZONE}`. Booleans accept `1/true/yes/y/on` and `0/false/no/n/off`;
+    /// `ANSI` also accepts `auto/always/never`, `STREAM` `stdout/stderr`, `FULL_POLICY`
+    /// `block/drop_newest`, and `TIME_ZONE` `local/utc`.
     ///
-    /// Booleans are `1`, `true`, `yes`, `y`, `on` or `0`, `false`, `no`, `n`, `off`. Values are trimmed and
-    /// case-insensitive, and blank values count as unset.
-    ///
-    /// Filter directives are validated when the logger is built.
+    /// Blank values count as unset. Non-Unicode values do too, except that file logging rejects a
+    /// non-Unicode `LOGGER_FILE_MAX_TARGETS`. Only boolean and enum options ignore ASCII case.
+    /// Setting `LOGGER_FILE_DIR` enables file output unless explicitly disabled.
+    /// Output-specific filters override `RUST_LOG`, which defaults to `info`.
+    /// Filter validation is deferred until [`build_logger`](super::build_logger).
     pub fn from_env() -> anyhow::Result<Self> {
         Self::from_env_with_default_filter(DEFAULT_FILTER)
     }
 
-    /// Same as [`from_env`](Self::from_env), but every output uses `default_filter` instead of `info`
-    /// when `RUST_LOG` is unset.
+    /// Uses `default_filter` as the fallback for [`from_env`](Self::from_env)'s filter precedence.
     pub fn from_env_with_default_filter(default_filter: &str) -> anyhow::Result<Self> {
         Self::from_lookup(|key| env::var_os(key), default_filter)
     }
@@ -464,45 +454,31 @@ mod tests {
 
     #[test]
     fn from_env_applies_filter_fallbacks() -> anyhow::Result<()> {
-        let options = from_pairs(&[
-            (ENV_LOG_FILTER, "warn,app=debug"),
-            (ENV_LOGGER_CONSOLE_STREAM, "stderr"),
-            (ENV_LOGGER_FILE_ENABLED, "true"),
-            (ENV_LOGGER_FILE_DIR, "env-logs"),
-            (ENV_LOGGER_FILE_FILTER, "trace"),
-            (ENV_LOGGER_FILE_MAX_TARGETS, " 64 "),
-        ])?;
-
-        let console = options.console_output.expect("console output should be enabled");
-        let file = options.file_output.expect("file output should be enabled");
-
-        assert_eq!(console.filter, "warn,app=debug");
-        assert_eq!(console.stream, LoggerConsoleStream::Stderr);
-        assert_eq!(file.base_dir, path!("env-logs"));
-        assert_eq!(file.filter, "trace");
-        assert_eq!(file.max_targets, Some(64));
-
-        let options = from_pairs(&[(ENV_LOG_FILTER, "  ")])?;
-        let console = options.console_output.expect("console output should be enabled");
-
+        let defaults = from_pairs(&[])?;
+        let console = defaults.console_output.unwrap();
         assert_eq!(console.filter, "info");
         assert_eq!(console.stream, LoggerConsoleStream::Stdout);
-        assert!(options.file_output.is_none());
+        assert!(defaults.file_output.is_none());
 
-        let file_pairs = [(ENV_LOGGER_FILE_ENABLED, "true"), (ENV_LOGGER_FILE_DIR, "env-logs")];
-        let options = from_pairs_with_default_filter(&file_pairs, "warn,app=info")?;
-        let console = options.console_output.expect("console output should be enabled");
-        let file = options.file_output.expect("file output should be enabled");
-
-        assert_eq!(console.filter, "warn,app=info");
-        assert_eq!(file.filter, "warn,app=info");
-        assert_eq!(file.max_targets, None);
-
-        let options = from_pairs_with_default_filter(&[(ENV_LOG_FILTER, "debug")], "warn,app=info")?;
-        assert_eq!(
-            options.console_output.map(|console| console.filter).as_deref(),
-            Some("debug")
-        );
+        let custom_default = "warn,app=info";
+        for (global, console, file, expected_console, expected_file) in [
+            ("  ", "", "", custom_default, custom_default),
+            ("debug", "", "", "debug", "debug"),
+            ("warn,App=debug", "", "trace", "warn,App=debug", "trace"),
+            ("debug", "trace", "", "trace", "debug"),
+        ] {
+            let options = from_pairs_with_default_filter(
+                &[
+                    (ENV_LOG_FILTER, global),
+                    (ENV_LOGGER_CONSOLE_FILTER, console),
+                    (ENV_LOGGER_FILE_FILTER, file),
+                    (ENV_LOGGER_FILE_DIR, "env-logs"),
+                ],
+                custom_default,
+            )?;
+            assert_eq!(options.console_output.unwrap().filter, expected_console);
+            assert_eq!(options.file_output.unwrap().filter, expected_file);
+        }
 
         Ok(())
     }
@@ -572,11 +548,10 @@ mod tests {
             Some(false)
         );
 
-        let options = from_pairs(&[(ENV_LOGGER_QUEUE_CAPACITY, " 256 ")])?;
-        assert_eq!(options.queue.capacity.get(), 256);
-
-        let options = from_pairs(&[(ENV_LOGGER_QUEUE_CAPACITY, "1048576")])?;
-        assert_eq!(options.queue.capacity.get(), LoggerQueueOptions::MAX_CAPACITY);
+        for (raw, expected) in [("1", 1), (" 256 ", 256), ("1048576", LoggerQueueOptions::MAX_CAPACITY)] {
+            let options = from_pairs(&[(ENV_LOGGER_QUEUE_CAPACITY, raw)])?;
+            assert_eq!(options.queue.capacity.get(), expected);
+        }
 
         let options = from_pairs(&[(ENV_LOGGER_TIMESTAMP_OFFSET, "yes")])?;
         assert!(options.timestamp.include_offset);
@@ -590,34 +565,60 @@ mod tests {
 
     #[test]
     fn from_env_enables_file_output_when_dir_is_set() -> anyhow::Result<()> {
-        let options = from_pairs(&[(ENV_LOGGER_FILE_DIR, "env-logs")])?;
-        assert_eq!(options.file_output.map(|file| file.base_dir), Some(path!("env-logs")));
+        let options = from_pairs(&[(ENV_LOGGER_FILE_DIR, "AppLogs")])?;
+        assert_eq!(options.file_output.unwrap().max_targets, None);
 
-        let options = from_pairs(&[(ENV_LOGGER_FILE_DIR, "env-logs"), (ENV_LOGGER_FILE_ENABLED, "false")])?;
-        assert!(options.file_output.is_none());
-
-        let options = from_pairs(&[(ENV_LOGGER_FILE_DIR, "  ")])?;
-        assert!(options.file_output.is_none());
+        for (dir, enabled, limit, expected) in [
+            ("AppLogs", "", "", Some((path!("AppLogs"), None))),
+            ("AppLogs", "true", " 64 ", Some((path!("AppLogs"), Some(64)))),
+            ("AppLogs", "", "0", Some((path!("AppLogs"), Some(0)))),
+            ("AppLogs", "false", "invalid", None),
+            ("  ", "", "", None),
+        ] {
+            let options = from_pairs(&[
+                (ENV_LOGGER_FILE_DIR, dir),
+                (ENV_LOGGER_FILE_ENABLED, enabled),
+                (ENV_LOGGER_FILE_MAX_TARGETS, limit),
+            ])?;
+            assert_eq!(
+                options.file_output.map(|file| (file.base_dir, file.max_targets)),
+                expected
+            );
+        }
 
         Ok(())
     }
 
     #[test]
     fn from_env_rejects_invalid_values() {
-        assert!(from_pairs(&[(ENV_LOGGER_FILE_DIR, "env-logs"), (ENV_LOGGER_FILE_MAX_TARGETS, "-1")]).is_err());
-        for (key, value) in [
-            (ENV_LOGGER_FILE_ENABLED, "true"),
-            (ENV_LOGGER_CONSOLE_STREAM, "stdin"),
-            (ENV_LOGGER_CONSOLE_ENABLED, "maybe"),
-            (ENV_LOGGER_QUEUE_CAPACITY, "-1"),
-            (ENV_LOGGER_QUEUE_CAPACITY, "0"),
-            (ENV_LOGGER_QUEUE_CAPACITY, "1048577"),
-            (ENV_LOGGER_QUEUE_FULL_POLICY, "wait"),
-            (ENV_LOGGER_CONSOLE_ANSI, "sometimes"),
-            (ENV_LOGGER_TIMESTAMP_TIME_ZONE, "gmt"),
-            (ENV_LOGGER_TIMESTAMP_OFFSET, "maybe"),
+        let missing_dir = from_pairs(&[(ENV_LOGGER_FILE_ENABLED, "true")]).unwrap_err();
+        assert_eq!(
+            missing_dir.to_string(),
+            "LOGGER_FILE_DIR is required when file logging is enabled"
+        );
+        let capacity_error = format!("a positive integer up to {}", LoggerQueueOptions::MAX_CAPACITY);
+        for (key, value, expected) in [
+            (ENV_LOGGER_FILE_MAX_TARGETS, "-1", "a non-negative integer"),
+            (ENV_LOGGER_CONSOLE_STREAM, "stdin", "one of stdout, stderr"),
+            (ENV_LOGGER_CONSOLE_ENABLED, "maybe", "a boolean value"),
+            (ENV_LOGGER_QUEUE_CAPACITY, "-1", &capacity_error),
+            (ENV_LOGGER_QUEUE_CAPACITY, "0", &capacity_error),
+            (ENV_LOGGER_QUEUE_CAPACITY, "1048577", &capacity_error),
+            (ENV_LOGGER_QUEUE_FULL_POLICY, "wait", "one of block, drop_newest"),
+            (
+                ENV_LOGGER_CONSOLE_ANSI,
+                "sometimes",
+                "one of auto, always, never, or a boolean value",
+            ),
+            (ENV_LOGGER_TIMESTAMP_TIME_ZONE, "gmt", "one of local, utc"),
+            (ENV_LOGGER_TIMESTAMP_OFFSET, "maybe", "a boolean value"),
         ] {
-            assert!(from_pairs(&[(key, value)]).is_err(), "{key}={value:?}");
+            let error = from_pairs(&[(ENV_LOGGER_FILE_DIR, "env-logs"), (key, value)]).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{key} must be {expected}"),
+                "{key}={value:?}"
+            );
         }
     }
 
@@ -635,6 +636,9 @@ mod tests {
             DEFAULT_FILTER,
         );
 
-        assert!(result.is_err_and(|error| error.to_string().contains(ENV_LOGGER_FILE_MAX_TARGETS)));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!("{ENV_LOGGER_FILE_MAX_TARGETS} is not valid Unicode")
+        );
     }
 }

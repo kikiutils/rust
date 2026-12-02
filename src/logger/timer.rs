@@ -37,10 +37,7 @@ thread_local! {
     static SECONDS_CACHE: RefCell<Option<SecondsCache>> = const { RefCell::new(None) };
 }
 
-/// Formats `YYYY-MM-DD HH:MM:SS.ffffff`, optionally followed by the UTC offset.
-///
-/// Each thread caches the formatted second and its offset. Local timers resolve the offset for that
-/// second so timestamps follow daylight-saving transitions.
+/// Resolve the local offset for each cached second to follow daylight-saving transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LoggerTimer {
     include_offset: bool,
@@ -170,14 +167,16 @@ mod tests {
 
         assert!(has_shape(&plain, "0000-00-00 00:00:00.000000"), "{plain:?}");
         assert!(
-            has_shape(&with_offset, "0000-00-00 00:00:00.000000+00:00"),
+            with_offset
+                .strip_suffix("+00:00")
+                .is_some_and(|plain| has_shape(plain, "0000-00-00 00:00:00.000000")),
             "{with_offset:?}"
         );
 
         for output in [&plain, &with_offset] {
             let seconds = &output[..before.len()];
             assert!(
-                seconds == before || seconds == after,
+                (before.as_str()..=after.as_str()).contains(&seconds),
                 "{output:?} not in {before:?}..{after:?}"
             );
         }
@@ -185,7 +184,6 @@ mod tests {
         Ok(())
     }
 
-    /// Sets `TZ` in a child process so other tests keep their own time zone.
     #[cfg(unix)]
     #[test]
     fn local_offset_follows_daylight_saving() {
@@ -211,8 +209,9 @@ mod tests {
             let local = format(LoggerTimestampOptions::default()).unwrap();
             let utc = format(LoggerTimestampOptions::default().with_time_zone(LoggerTimeZone::Utc)).unwrap();
             let after = utc_seconds_now().unwrap();
-            assert_ne!(local[..before.len()], utc[..before.len()]);
-            assert!(utc.starts_with(&before) || utc.starts_with(&after), "{utc:?}");
+            let utc_seconds = &utc[..before.len()];
+            assert_ne!(&local[..before.len()], utc_seconds);
+            assert!((before.as_str()..=after.as_str()).contains(&utc_seconds), "{utc:?}");
             return;
         }
 

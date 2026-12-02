@@ -66,9 +66,7 @@ impl QueueMakeWriter {
     }
 }
 
-/// Holds one event and enqueues it on drop, so each event is one queue entry even if it arrives in several
-/// writes. The fmt layer writes an event with a single `write_all`, so the buffer starts empty and takes one
-/// exact-size allocation.
+/// Dropping a nonempty writer submits its writes together as one queue entry.
 #[derive(Debug)]
 pub(super) struct QueueWriter<'a> {
     bytes: Vec<u8>,
@@ -106,7 +104,12 @@ mod tests {
         let dropped = Arc::new(AtomicU64::new(0));
         let queue = QueueMakeWriter::new(sender, LoggerQueueFullPolicy::DropNewest, Arc::clone(&dropped));
 
-        queue.make_writer().write_all(b"first\n")?;
+        let mut first = queue.make_writer();
+        first.write_all(b"first")?;
+        first.flush()?;
+        assert!(matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        first.write_all(b"\n")?;
+        drop(first);
         queue.make_writer().write_all(b"second\n")?;
         drop(queue.make_writer());
 
@@ -116,7 +119,7 @@ mod tests {
         };
 
         assert_eq!(bytes, b"first\n");
-        assert!(receiver.try_recv().is_err());
+        assert!(matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
 
         Ok(())
     }

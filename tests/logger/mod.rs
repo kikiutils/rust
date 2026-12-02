@@ -50,16 +50,14 @@ fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
             .with_file_output(LoggerFileOutputOptions::new(log_dir.clone())),
     );
 
-    assert!(
-        invalid.is_err_and(|error| error.to_string().starts_with("invalid console log filter")),
-        "an invalid console filter must fail init"
+    assert_eq!(
+        invalid.unwrap_err().to_string(),
+        "invalid console log filter: info,[invalid"
     );
 
     assert!(!log_dir.try_exists_sync()?);
 
-    // The console enables only the span, probe and shared targets, so it formats span fields with ANSI
-    // and prints just the shared event. The probe target is enabled on the console but not in the file,
-    // and the shared target in both, which is the per-layer filter split tokio-rs/tracing#2519 needs.
+    // tokio-rs/tracing#2519 needs a probe enabled on just one output before an event enabled on both.
     let logger_guard = init_logger(
         LoggerInitOptions::default()
             .with_console_output(
@@ -126,7 +124,10 @@ fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
     let second =
         init_logger(LoggerInitOptions::default().with_file_output(LoggerFileOutputOptions::new(second_dir.clone())));
 
-    assert!(second.is_err(), "a second init must fail");
+    assert_eq!(
+        second.unwrap_err().to_string(),
+        "failed to initialize tracing subscriber: a default subscriber is already set"
+    );
     assert!(!second_dir.try_exists_sync()?);
 
     event!(target: "logger_integration::shutdown", Level::INFO, "before shutdown");
@@ -154,7 +155,14 @@ fn build_logger_rejects_oversized_queue_without_side_effects() -> anyhow::Result
             .with_queue(LoggerQueueOptions::default().with_capacity(capacity)),
     );
 
-    assert!(result.is_err());
+    let error = result.err().context("oversized queue was accepted")?;
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "logger queue capacity {capacity} exceeds the maximum of {}",
+            LoggerQueueOptions::MAX_CAPACITY
+        )
+    );
     assert!(!log_dir.try_exists_sync()?);
 
     Ok(())
@@ -197,6 +205,104 @@ fn dropping_guard_flushes_and_later_events_do_not_block() -> anyhow::Result<()> 
     );
     assert_eq!(fallback.lines().count(), 1, "{fallback:?}");
 
+    Ok(())
+}
+
+#[test]
+fn failed_opens_and_aliases_count_toward_the_file_target_limit() -> anyhow::Result<()> {
+    for (limit, fallback, one) in [
+        (0, &["blocked", "retry", "first", "alias", "last"][..], &[][..]),
+        (2, &["blocked", "retry", "alias", "last"][..], &["first"][..]),
+        (3, &["blocked", "retry", "last"][..], &["first", "alias"][..]),
+    ] {
+        let log_dir = unique_temp_dir();
+        let blocked = &log_dir / "blocked.log";
+        blocked.create_dir_all_sync()?;
+        let (layer, guard) = build_logger(
+            LoggerInitOptions::default()
+                .without_console_output()
+                .with_file_output(LoggerFileOutputOptions::new(log_dir.clone()).with_max_targets(limit)),
+        )?;
+        tracing::subscriber::with_default(Registry::default().with(layer), || -> anyhow::Result<()> {
+            event!(target: "blocked", Level::INFO, "blocked");
+            guard.flush()?;
+            blocked.remove_dir_all_sync()?;
+            event!(target: "blocked", Level::INFO, "retry");
+            event!(target: "one", Level::INFO, "first");
+            event!(target: "::one::", Level::INFO, "alias");
+            event!(target: "two", Level::INFO, "last");
+            Ok(())
+        })?;
+        guard.shutdown()?;
+
+        for (name, expected) in [
+            ("_fallback.log", fallback),
+            ("one.log", one),
+            ("blocked.log", &[]),
+            ("two.log", &[]),
+        ] {
+            let file = &log_dir / name;
+            if expected.is_empty() {
+                assert!(!file.try_exists_sync()?, "{name}, limit {limit}");
+            } else {
+                let content = file.read_to_string_sync()?;
+                let messages: Vec<_> = content.lines().map(|line| line.rsplit_once(": ").unwrap().1).collect();
+                assert_eq!(messages, expected, "{name}, limit {limit}");
+            }
+        }
+        log_dir.remove_dir_all_sync()?;
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "signal", feature = "task"))]
+#[tokio::test]
+async fn incomplete_shutdown_flushes_warning_before_exit() -> anyhow::Result<()> {
+    use std::{
+        future::pending,
+        time::Duration,
+    };
+
+    use kikiutils::task::manager::TaskManager;
+
+    const LOG_DIR: &str = "KIKIUTILS_TEST_SHUTDOWN_LOG_DIR";
+    if let Some(dir) = env::var_os(LOG_DIR) {
+        let guard = init_logger(
+            LoggerInitOptions::default()
+                .without_console_output()
+                .with_file_output(LoggerFileOutputOptions::new(path!(dir))),
+        )?;
+        let manager = TaskManager::new();
+        manager.cancel();
+        manager.shutdown_on_signal_or_exit(Duration::ZERO, &guard).await?;
+        event!(target: "shutdown", Level::INFO, "empty manager completed");
+        manager.spawn(pending::<()>());
+        manager.shutdown_on_signal_or_exit(Duration::ZERO, &guard).await?;
+        anyhow::bail!("timed-out shutdown returned");
+    }
+
+    let log_dir = unique_temp_dir();
+    let output = process::Command::new(env::current_exe()?)
+        .args(["--exact", "logger::incomplete_shutdown_flushes_warning_before_exit"])
+        .env(LOG_DIR, log_dir.as_path())
+        .output()?;
+    assert_eq!(
+        output.status.code(),
+        Some(130),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let completed = (&log_dir / "shutdown.log").read_to_string_sync()?;
+    let warning = (&log_dir / "kikiutils/task/manager.log").read_to_string_sync()?;
+    log_dir.remove_dir_all_sync()?;
+    assert!(
+        completed.ends_with(" INFO shutdown: empty manager completed\n"),
+        "{completed}"
+    );
+    assert!(
+        warning.ends_with(" WARN kikiutils::task::manager: shutdown did not complete outcome=TimedOut\n"),
+        "{warning}"
+    );
     Ok(())
 }
 

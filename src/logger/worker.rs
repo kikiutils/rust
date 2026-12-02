@@ -128,8 +128,6 @@ pub(super) fn spawn_worker(
     ))
 }
 
-/// Drains queued commands before flushing, so bursts are written in batches while an idle queue still
-/// flushes each line immediately.
 fn run_worker(
     receiver: &std::sync::mpsc::Receiver<LoggerCommand>,
     sink: &mut impl LogSink,
@@ -176,7 +174,6 @@ mod tests {
         *,
     };
 
-    /// Records each event, and each flush as `None`.
     struct RecordingSink(Vec<Option<String>>);
 
     impl LogSink for RecordingSink {
