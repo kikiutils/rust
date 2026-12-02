@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.2
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.1.1...v1.1.2)
+
+### 🩹 Fixes
+
+- **task:** Require a second signal to force a shutdown not started by one ([b0d9190](https://github.com/kikiutils/rust/commit/b0d9190))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.1.1
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.1.0...v1.1.1)
