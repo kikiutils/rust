@@ -3,7 +3,6 @@
 use std::{
     env,
     num::ParseIntError,
-    process::Command,
 };
 
 use kikiutils::env::{
@@ -30,6 +29,7 @@ fn required_values_and_parse_errors() -> anyhow::Result<()> {
             error.downcast_ref::<ParseIntError>().map(ParseIntError::kind),
             Some(&std::num::IntErrorKind::InvalidDigit)
         );
+
         for (key, reason) in [
             (EMPTY, "is empty"),
             (MISSING, "is not set"),
@@ -38,20 +38,23 @@ fn required_values_and_parse_errors() -> anyhow::Result<()> {
         ] {
             assert_eq!(required(key).unwrap_err().to_string(), format!("{key} {reason}"));
         }
+
         return Ok(());
     }
 
-    let mut child = Command::new(env::current_exe()?);
+    let mut child = std::process::Command::new(env::current_exe()?);
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         child.env(NON_UNICODE, std::ffi::OsStr::from_bytes(&[0xff]));
     }
+
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStringExt;
         child.env(NON_UNICODE, std::ffi::OsString::from_wide(&[0xd800]));
     }
+
     let output = child
         .args(["--exact", "required_values_and_parse_errors"])
         .env(CHILD, "1")
@@ -60,6 +63,7 @@ fn required_values_and_parse_errors() -> anyhow::Result<()> {
         .env(EMPTY, "")
         .env_remove(MISSING)
         .output()?;
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
     Ok(())

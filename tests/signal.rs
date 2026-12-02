@@ -121,6 +121,7 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
         timeout(COMPLETION_TIMEOUT, witness).await.unwrap().unwrap(),
         ShutdownSignal::Terminate
     );
+
     // The poll that sees the first signal also registers the listener for the second one.
     poll_pending(shutdown.as_mut()).await;
     send_signal("-TERM");

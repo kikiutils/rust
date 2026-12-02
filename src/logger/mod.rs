@@ -235,6 +235,7 @@ where
     if let Some((file_options, filter)) = file {
         let sink = FileSink::new(file_options.base_dir, file_options.max_targets)
             .context("failed to initialize file log writer")?;
+
         let (writer, worker) = spawn_worker("kikiutils-logger-file", sink, options.queue, timer)?;
         logger_guard.workers.push(worker);
         layers.push(

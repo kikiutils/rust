@@ -128,6 +128,7 @@ fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
         second.unwrap_err().to_string(),
         "failed to initialize tracing subscriber: a default subscriber is already set"
     );
+
     assert!(!second_dir.try_exists_sync()?);
 
     event!(target: "logger_integration::shutdown", Level::INFO, "before shutdown");
@@ -163,6 +164,7 @@ fn build_logger_rejects_oversized_queue_without_side_effects() -> anyhow::Result
             LoggerQueueOptions::MAX_CAPACITY
         )
     );
+
     assert!(!log_dir.try_exists_sync()?);
 
     Ok(())
@@ -203,6 +205,7 @@ fn dropping_guard_flushes_and_later_events_do_not_block() -> anyhow::Result<()> 
         fallback.ends_with(" INFO ::scoped::drop::: overflow alias\n"),
         "{fallback:?}"
     );
+
     assert_eq!(fallback.lines().count(), 1, "{fallback:?}");
 
     Ok(())
@@ -223,6 +226,7 @@ fn failed_opens_and_aliases_count_toward_the_file_target_limit() -> anyhow::Resu
                 .without_console_output()
                 .with_file_output(LoggerFileOutputOptions::new(log_dir.clone()).with_max_targets(limit)),
         )?;
+
         tracing::subscriber::with_default(Registry::default().with(layer), || -> anyhow::Result<()> {
             event!(target: "blocked", Level::INFO, "blocked");
             guard.flush()?;
@@ -233,6 +237,7 @@ fn failed_opens_and_aliases_count_toward_the_file_target_limit() -> anyhow::Resu
             event!(target: "two", Level::INFO, "last");
             Ok(())
         })?;
+
         guard.shutdown()?;
 
         for (name, expected) in [
@@ -250,8 +255,10 @@ fn failed_opens_and_aliases_count_toward_the_file_target_limit() -> anyhow::Resu
                 assert_eq!(messages, expected, "{name}, limit {limit}");
             }
         }
+
         log_dir.remove_dir_all_sync()?;
     }
+
     Ok(())
 }
 
@@ -266,12 +273,14 @@ async fn incomplete_shutdown_flushes_warning_before_exit() -> anyhow::Result<()>
     use kikiutils::task::manager::TaskManager;
 
     const LOG_DIR: &str = "KIKIUTILS_TEST_SHUTDOWN_LOG_DIR";
+
     if let Some(dir) = env::var_os(LOG_DIR) {
         let guard = init_logger(
             LoggerInitOptions::default()
                 .without_console_output()
                 .with_file_output(LoggerFileOutputOptions::new(path!(dir))),
         )?;
+
         let manager = TaskManager::new();
         manager.cancel();
         manager.shutdown_on_signal_or_exit(Duration::ZERO, &guard).await?;
@@ -286,12 +295,14 @@ async fn incomplete_shutdown_flushes_warning_before_exit() -> anyhow::Result<()>
         .args(["--exact", "logger::incomplete_shutdown_flushes_warning_before_exit"])
         .env(LOG_DIR, log_dir.as_path())
         .output()?;
+
     assert_eq!(
         output.status.code(),
         Some(130),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+
     let completed = (&log_dir / "shutdown.log").read_to_string_sync()?;
     let warning = (&log_dir / "kikiutils/task/manager.log").read_to_string_sync()?;
     log_dir.remove_dir_all_sync()?;
@@ -299,10 +310,12 @@ async fn incomplete_shutdown_flushes_warning_before_exit() -> anyhow::Result<()>
         completed.ends_with(" INFO shutdown: empty manager completed\n"),
         "{completed}"
     );
+
     assert!(
         warning.ends_with(" WARN kikiutils::task::manager: shutdown did not complete outcome=TimedOut\n"),
         "{warning}"
     );
+
     Ok(())
 }
 

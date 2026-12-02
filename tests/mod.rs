@@ -19,14 +19,18 @@ const _: fn() = || {
             TransitionError,
         };
         fn transition_error<T: std::error::Error + Send + Sync + Unpin>() {}
+
         shareable::<AtomicEnumCell<u8>>();
         transition_error::<TransitionError<u8>>();
     }
+
     #[cfg(feature = "global-allocator")]
     {
         fn allocator<T: std::alloc::GlobalAlloc + Send + Sync + Unpin>() {}
+
         allocator::<kikiutils::global_allocator::GlobalAllocator>();
     }
+
     #[cfg(feature = "logger")]
     {
         use kikiutils::logger::{
@@ -44,6 +48,7 @@ const _: fn() = || {
         shareable::<LoggerQueueFullPolicy>();
         shareable::<LoggerTimeZone>();
     }
+
     #[cfg(feature = "signal")]
     shareable::<kikiutils::signal::ShutdownSignal>();
     #[cfg(feature = "task")]

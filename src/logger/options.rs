@@ -335,6 +335,7 @@ impl<F: Fn(&str) -> Option<OsString>> EnvReader<F> {
             .to_str()
             .ok_or_else(|| anyhow!("{key} is not valid Unicode"))?
             .trim();
+
         if value.is_empty() {
             return Ok(None);
         }
@@ -476,6 +477,7 @@ mod tests {
                 ],
                 custom_default,
             )?;
+
             assert_eq!(options.console_output.unwrap().filter, expected_console);
             assert_eq!(options.file_output.unwrap().filter, expected_file);
         }
@@ -580,6 +582,7 @@ mod tests {
                 (ENV_LOGGER_FILE_ENABLED, enabled),
                 (ENV_LOGGER_FILE_MAX_TARGETS, limit),
             ])?;
+
             assert_eq!(
                 options.file_output.map(|file| (file.base_dir, file.max_targets)),
                 expected
@@ -596,6 +599,7 @@ mod tests {
             missing_dir.to_string(),
             "LOGGER_FILE_DIR is required when file logging is enabled"
         );
+
         let capacity_error = format!("a positive integer up to {}", LoggerQueueOptions::MAX_CAPACITY);
         for (key, value, expected) in [
             (ENV_LOGGER_FILE_MAX_TARGETS, "-1", "a non-negative integer"),

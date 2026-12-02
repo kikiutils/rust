@@ -98,6 +98,7 @@ impl LogSink for FileSink {
                     file,
                     BufWriter::with_capacity(0, OptionalWriter::none()),
                 ));
+
                 false
             });
         } else {
@@ -154,6 +155,7 @@ impl FileSink {
                 .spare_buffers
                 .pop()
                 .unwrap_or_else(|| BufWriter::new(OptionalWriter::none()));
+
             drop(replace_buffer(file, buffer));
             if cfg!(any(unix, windows)) {
                 self.buffered_files.push(index);
@@ -251,6 +253,7 @@ mod tests {
         for target in 0..40 {
             sink.write_event(format!("target{target}\0warm\n").as_bytes());
         }
+
         sink.write_notice(b"notice\n");
         sink.flush();
 
