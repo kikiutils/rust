@@ -106,10 +106,12 @@ impl TaskManager {
     }
 
     /// Waits like [`cancel_on_shutdown_signal`](Self::cancel_on_shutdown_signal), then cancels the
-    /// manager and waits up to `grace` for its tasks. A second shutdown signal during the grace period
-    /// returns [`ShutdownOutcome::Forced`] at once; that signal does not terminate the process by
-    /// itself, so the caller should exit. Only failing to register the first wait is an error; failing to
-    /// listen for the second signal is ignored. Remaining tasks keep running and stay tracked.
+    /// manager and waits up to `grace` for its tasks. The second shutdown signal overall returns
+    /// [`ShutdownOutcome::Forced`] at once, so when the manager was cancelled without a signal, the first
+    /// signal during the grace period only requests the shutdown already in progress. That signal does
+    /// not terminate the process by itself, so the caller should exit. Only failing to register the first
+    /// wait is an error; failing to listen for later signals is ignored. Remaining tasks keep running and
+    /// stay tracked.
     ///
     /// On Windows, the system still ends the process a few seconds after
     /// [`CtrlClose`](crate::signal::ShutdownSignal::CtrlClose) or
@@ -121,11 +123,19 @@ impl TaskManager {
     /// listening for signals requires Tokio's I/O driver.
     #[cfg(feature = "signal")]
     pub async fn shutdown_on_signal(&self, grace: Duration) -> std::io::Result<ShutdownOutcome> {
-        self.cancel_on_shutdown_signal().await?;
+        let signalled = self.cancel_on_shutdown_signal().await?.is_some();
+        let forced = async {
+            if !signalled {
+                crate::signal::wait_for_shutdown_signal().await?;
+            }
+
+            crate::signal::wait_for_shutdown_signal().await
+        };
+
         tokio::select! {
             // A signal that arrived before the deadline wins over a timeout seen in the same poll.
             biased;
-            Ok(signal) = crate::signal::wait_for_shutdown_signal() => Ok(ShutdownOutcome::Forced(signal)),
+            Ok(signal) = forced => Ok(ShutdownOutcome::Forced(signal)),
             result = self.shutdown_with_timeout(grace) => Ok(match result {
                 Ok(()) => ShutdownOutcome::Completed,
                 Err(_) => ShutdownOutcome::TimedOut,

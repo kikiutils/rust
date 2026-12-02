@@ -75,6 +75,53 @@ async fn shutdown_signal_waits_end_on_cancel_or_sigterm() {
     assert_eq!(manager.len(), 1);
     stuck.abort();
 
+    // Without a signal starting the shutdown, the first signal during the grace period is not forced.
+    let manager = TaskManager::new();
+    let listening = TaskManager::new();
+    let listening_token = listening.token();
+    manager.spawn(async move {
+        let mut wait = pin!(kikiutils::signal::wait_for_shutdown_signal());
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+        listening.cancel();
+        wait.await
+    });
+
+    manager.cancel();
+    let mut shutdown = pin!(manager.shutdown_on_signal(COMPLETION_TIMEOUT));
+    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
+    timeout(COMPLETION_TIMEOUT, listening_token.cancelled()).await.unwrap();
+    send_sigterm();
+    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    assert_eq!(outcome, ShutdownOutcome::Completed);
+
+    // Without a signal starting the shutdown, the second signal ends the wait at once.
+    let manager = TaskManager::new();
+    let stuck = manager.spawn(std::future::pending::<()>());
+    let received = TaskManager::new();
+    let received_token = received.token();
+    let listening = TaskManager::new();
+    let listening_token = listening.token();
+    tokio::task::spawn(async move {
+        let mut wait = pin!(kikiutils::signal::wait_for_shutdown_signal());
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+        listening.cancel();
+        wait.await.unwrap();
+        received.cancel();
+    });
+
+    manager.cancel();
+    let mut shutdown = pin!(manager.shutdown_on_signal(Duration::from_secs(60)));
+    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
+    timeout(COMPLETION_TIMEOUT, listening_token.cancelled()).await.unwrap();
+    send_sigterm();
+    timeout(COMPLETION_TIMEOUT, received_token.cancelled()).await.unwrap();
+    // The poll that sees the first signal also registers the listener for the second one.
+    assert!(poll_fn(|cx| Poll::Ready(shutdown.as_mut().poll(cx).is_pending())).await);
+    send_sigterm();
+    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    assert_eq!(outcome, ShutdownOutcome::Forced(ShutdownSignal::Terminate));
+    stuck.abort();
+
     // A second signal during the grace period ends the wait at once.
     let manager = TaskManager::new();
     let stuck = manager.spawn(std::future::pending::<()>());
