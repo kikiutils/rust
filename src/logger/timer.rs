@@ -1,17 +1,17 @@
 use std::{
     cell::RefCell,
     fmt,
+    io::Write as _,
+    sync::Arc,
     time::{
         SystemTime,
         UNIX_EPOCH,
     },
 };
 
-use time::{
-    OffsetDateTime,
-    UtcOffset,
-    format_description::BorrowedFormatItem,
-    macros::format_description,
+use jiff::{
+    Timestamp,
+    tz::TimeZone,
 };
 use tracing_subscriber::fmt::{
     format::Writer,
@@ -23,40 +23,29 @@ use super::options::{
     LoggerTimestampOptions,
 };
 
-const OFFSET_FORMAT: &[BorrowedFormatItem<'static>] =
-    format_description!("[offset_hour sign:mandatory]:[offset_minute]");
-
 const OFFSET_LEN: usize = "+00:00".len();
-const SECONDS_FORMAT: &[BorrowedFormatItem<'static>] =
-    format_description!("[year]-[month]-[day] [hour]:[minute]:[second].");
-
-// The longest year supported by time's large-dates feature includes a sign and six digits.
-const MAX_TIMESTAMP_LEN: usize = "+999999-12-31 23:59:59.999999+00:00".len();
+const MAX_TIMESTAMP_LEN: usize = "-9999-12-31 23:59:59.999999+00:00".len();
 
 thread_local! {
     static SECONDS_CACHE: RefCell<Option<SecondsCache>> = const { RefCell::new(None) };
 }
 
-/// Resolve the local offset for each cached second to follow daylight-saving transitions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) struct LoggerTimer {
     include_offset: bool,
-    local_fallback: Option<UtcOffset>,
+    time_zone: Arc<TimeZone>,
 }
 
 impl LoggerTimer {
     pub(super) fn new(options: LoggerTimestampOptions) -> Self {
         Self {
             include_offset: options.include_offset,
-            local_fallback: (options.time_zone == LoggerTimeZone::Local)
-                .then(|| UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC)),
+            // Jiff can log during system zone discovery. Resolve it before formatting any events.
+            time_zone: Arc::new(match options.time_zone {
+                LoggerTimeZone::Local => TimeZone::system(),
+                LoggerTimeZone::Utc => TimeZone::UTC,
+            }),
         }
-    }
-
-    fn offset_at(self, utc: OffsetDateTime) -> UtcOffset {
-        self.local_fallback.map_or(UtcOffset::UTC, |fallback| {
-            UtcOffset::local_offset_at(utc).unwrap_or(fallback)
-        })
     }
 }
 
@@ -64,70 +53,76 @@ impl FormatTime for LoggerTimer {
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let unix_seconds = now.as_secs();
-        // Switching local formats picks up a process time zone reload even within the same second.
-        let key = (
-            unix_seconds,
-            Self {
-                include_offset: self.include_offset || self.local_fallback.is_none(),
-                ..*self
-            },
-        );
 
         SECONDS_CACHE.with_borrow_mut(|cache| {
             let entry = match cache {
-                Some(entry) if entry.key == key => entry,
-                slot => slot.insert(SecondsCache::new(key)?),
+                Some(entry) if entry.unix_seconds == unix_seconds && entry.time_zone == self.time_zone => entry,
+                slot => slot.insert(SecondsCache::new(unix_seconds, &self.time_zone)?),
             };
 
-            let mut micros = now.subsec_micros();
-            let fraction = &mut entry.bytes[entry.fraction_start..entry.fraction_start + 6];
-            for digit in fraction.iter_mut().rev() {
-                *digit = b'0' + (micros % 10) as u8;
-                micros /= 10;
-            }
-
-            let end = entry.fraction_start + 6 + if self.include_offset { OFFSET_LEN } else { 0 };
-            w.write_str(str::from_utf8(&entry.bytes[..end]).map_err(|_| fmt::Error)?)
+            entry.write(w, now.subsec_micros(), self.include_offset)
         })
     }
 }
 
 struct SecondsCache {
-    key: (u64, LoggerTimer),
+    unix_seconds: u64,
+    time_zone: Arc<TimeZone>,
     bytes: [u8; MAX_TIMESTAMP_LEN],
     fraction_start: usize,
 }
 
 impl SecondsCache {
-    fn new(key: (u64, LoggerTimer)) -> anyhow::Result<Self, fmt::Error> {
-        let (unix_seconds, timer) = key;
-        let timestamp = i64::try_from(unix_seconds).map_err(|_| fmt::Error)?;
-        let utc = OffsetDateTime::from_unix_timestamp(timestamp).map_err(|_| fmt::Error)?;
-        let offset = timer.offset_at(utc);
+    fn new(unix_seconds: u64, time_zone: &Arc<TimeZone>) -> anyhow::Result<Self, fmt::Error> {
+        let seconds = i64::try_from(unix_seconds).map_err(|_| fmt::Error)?;
+        let timestamp = Timestamp::from_second(seconds).map_err(|_| fmt::Error)?;
+        let offset = time_zone.to_offset(timestamp);
+        let dt = offset.to_datetime(timestamp);
         let mut bytes = [0; MAX_TIMESTAMP_LEN];
         let mut remaining = bytes.as_mut_slice();
-        let fraction_start = utc
-            .to_offset(offset)
-            .format_into(&mut remaining, SECONDS_FORMAT)
-            .map_err(|_| fmt::Error)?;
+        write!(
+            remaining,
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.",
+            dt.year(),
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second()
+        )
+        .map_err(|_| fmt::Error)?;
 
-        if timer.include_offset {
-            let mut suffix = &mut remaining[6..];
-            offset.format_into(&mut suffix, OFFSET_FORMAT).map_err(|_| fmt::Error)?;
-        }
+        let fraction_start = MAX_TIMESTAMP_LEN - remaining.len();
+        let seconds = offset.seconds();
+        let sign = if seconds < 0 { '-' } else { '+' };
+        let minutes = seconds.unsigned_abs() / 60;
+        write!(&mut remaining[6..], "{sign}{:02}:{:02}", minutes / 60, minutes % 60).map_err(|_| fmt::Error)?;
 
         Ok(Self {
-            key,
+            unix_seconds,
+            time_zone: Arc::clone(time_zone),
             bytes,
             fraction_start,
         })
+    }
+
+    fn write(&mut self, w: &mut Writer<'_>, mut micros: u32, include_offset: bool) -> fmt::Result {
+        let fraction = &mut self.bytes[self.fraction_start..self.fraction_start + 6];
+        for digit in fraction.iter_mut().rev() {
+            *digit = b'0' + (micros % 10) as u8;
+            micros /= 10;
+        }
+
+        let end = self.fraction_start + 6 + if include_offset { OFFSET_LEN } else { 0 };
+        w.write_str(str::from_utf8(&self.bytes[..end]).map_err(|_| fmt::Error)?)
     }
 }
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
+
+    const TIMESTAMP_SHAPE: &str = "0000-00-00 00:00:00.000000";
 
     fn format(options: LoggerTimestampOptions) -> anyhow::Result<String, fmt::Error> {
         let mut output = String::new();
@@ -135,9 +130,9 @@ mod tests {
         Ok(output)
     }
 
-    fn has_shape(value: &str, pattern: &str) -> bool {
-        value.len() == pattern.len()
-            && value.bytes().zip(pattern.bytes()).all(|(byte, expected)| {
+    fn has_timestamp_shape(value: &str) -> bool {
+        value.len() == TIMESTAMP_SHAPE.len()
+            && value.bytes().zip(TIMESTAMP_SHAPE.bytes()).all(|(byte, expected)| {
                 if expected == b'0' {
                     byte.is_ascii_digit()
                 } else {
@@ -146,35 +141,28 @@ mod tests {
             })
     }
 
-    fn utc_seconds_now() -> anyhow::Result<String, time::error::Format> {
-        OffsetDateTime::now_utc().format(SECONDS_FORMAT)
+    fn utc_seconds_now() -> String {
+        Timestamp::now().strftime("%Y-%m-%d %H:%M:%S.").to_string()
     }
 
     #[test]
     fn default_format_has_no_offset() -> anyhow::Result<(), fmt::Error> {
         let output = format(LoggerTimestampOptions::default())?;
-        assert!(has_shape(&output, "0000-00-00 00:00:00.000000"), "{output:?}");
+        assert!(has_timestamp_shape(&output), "{output:?}");
         Ok(())
     }
 
     #[test]
-    fn utc_formats_with_and_without_offset() -> anyhow::Result<(), Box<dyn std::error::Error>> {
+    fn utc_formats_with_and_without_offset() -> anyhow::Result<(), fmt::Error> {
         let utc = LoggerTimestampOptions::default().with_time_zone(LoggerTimeZone::Utc);
-        let before = utc_seconds_now()?;
-        let plain = format(utc)?;
-        let with_offset = format(utc.with_include_offset(true))?;
-        let after = utc_seconds_now()?;
-
-        assert!(has_shape(&plain, "0000-00-00 00:00:00.000000"), "{plain:?}");
-        assert!(
-            with_offset
-                .strip_suffix("+00:00")
-                .is_some_and(|plain| has_shape(plain, "0000-00-00 00:00:00.000000")),
-            "{with_offset:?}"
-        );
-
-        for output in [&plain, &with_offset] {
-            let seconds = &output[..before.len()];
+        for (include_offset, suffix) in [(false, ""), (true, "+00:00")] {
+            let before = utc_seconds_now();
+            let output = format(utc.with_include_offset(include_offset))?;
+            let after = utc_seconds_now();
+            let (plain, actual_suffix) = output.split_at(TIMESTAMP_SHAPE.len());
+            assert_eq!(actual_suffix, suffix, "{output:?}");
+            assert!(has_timestamp_shape(plain), "{output:?}");
+            let seconds = &plain[..before.len()];
             assert!(
                 (before.as_str()..=after.as_str()).contains(&seconds),
                 "{output:?} not in {before:?}..{after:?}"
@@ -184,7 +172,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn local_offset_follows_daylight_saving() {
         use std::{
@@ -192,25 +180,30 @@ mod tests {
             process,
         };
 
-        use time::macros::{
-            datetime,
-            offset,
-        };
-
         const CHILD_ENV: &str = "KIKIUTILS_LOGGER_DST_CHILD";
 
         if env::var_os(CHILD_ENV).is_some() {
             let timer = LoggerTimer::new(LoggerTimestampOptions::default());
-            assert_eq!(timer.offset_at(datetime!(2026-01-15 12:00 UTC)), offset!(-5));
-            assert_eq!(timer.offset_at(datetime!(2026-07-15 12:00 UTC)), offset!(-4));
+            for (instant, micros, expected) in [
+                ("2026-03-08T05:29:59Z", 999_999, "2026-03-08 01:59:59.999999-03:30"),
+                ("2026-03-08T05:30:00Z", 1, "2026-03-08 03:00:00.000001-02:30"),
+            ] {
+                let seconds = instant.parse::<Timestamp>().unwrap().as_second().try_into().unwrap();
+                let mut entry = SecondsCache::new(seconds, &timer.time_zone).unwrap();
+                let mut output = String::new();
+                entry.write(&mut Writer::new(&mut output), micros, true).unwrap();
+                assert_eq!(output, expected);
+            }
 
             // The local timer fills the shared cache first, so the UTC timer must not reuse its entry.
-            let before = utc_seconds_now().unwrap();
-            let local = format(LoggerTimestampOptions::default()).unwrap();
-            let utc = format(LoggerTimestampOptions::default().with_time_zone(LoggerTimeZone::Utc)).unwrap();
-            let after = utc_seconds_now().unwrap();
+            let options = LoggerTimestampOptions::default().with_include_offset(true);
+            let local = format(options).unwrap();
+            let before = utc_seconds_now();
+            let utc = format(options.with_time_zone(LoggerTimeZone::Utc)).unwrap();
+            let after = utc_seconds_now();
+            assert!(local.ends_with(":30"), "{local:?}");
+            assert!(utc.ends_with("+00:00"), "{utc:?}");
             let utc_seconds = &utc[..before.len()];
-            assert_ne!(&local[..before.len()], utc_seconds);
             assert!((before.as_str()..=after.as_str()).contains(&utc_seconds), "{utc:?}");
             return;
         }
@@ -219,7 +212,7 @@ mod tests {
             .args(["--exact", "logger::timer::tests::local_offset_follows_daylight_saving"])
             .env(CHILD_ENV, "1")
             // A POSIX rule string, so the test does not depend on installed time zone data.
-            .env("TZ", "EST5EDT,M3.2.0,M11.1.0")
+            .env("TZ", "NST3:30NDT,M3.2.0,M11.1.0")
             .output()
             .unwrap();
 

@@ -216,14 +216,14 @@ where
             "kikiutils-logger-console",
             console_sink(console_options.stream),
             options.queue,
-            timer,
+            timer.clone(),
         )?;
 
         logger_guard.workers.push(worker);
         layers.push(
             tracing_subscriber::fmt::layer()
                 .fmt_fields(OutputFields::<false>::default())
-                .with_timer(timer)
+                .with_timer(timer.clone())
                 .with_writer(writer)
                 .with_ansi(resolve_ansi(console_options.ansi, console_options.stream))
                 .with_target(console_options.include_target)
@@ -236,7 +236,7 @@ where
         let sink = FileSink::new(file_options.base_dir, file_options.max_targets)
             .context("failed to initialize file log writer")?;
 
-        let (writer, worker) = spawn_worker("kikiutils-logger-file", sink, options.queue, timer)?;
+        let (writer, worker) = spawn_worker("kikiutils-logger-file", sink, options.queue, timer.clone())?;
         logger_guard.workers.push(worker);
         layers.push(
             tracing_subscriber::fmt::layer()

@@ -77,6 +77,7 @@ pub enum LoggerQueueFullPolicy {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LoggerTimeZone {
+    /// Uses the system time zone selected at logger creation, including its daylight-saving transitions.
     #[default]
     Local,
     Utc,
