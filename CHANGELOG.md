@@ -1,5 +1,40 @@
 # Changelog
 
+## v1.3.0
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.2.0...v1.3.0)
+
+### 🚀 Enhancements
+
+- **scripts:** Add cargo tools installer ([f46d52c](https://github.com/kikiutils/rust/commit/f46d52c))
+- **scripts:** Add Windows MSVC cross-compile tooling ([2a242a7](https://github.com/kikiutils/rust/commit/2a242a7))
+- **scripts:** Add lint script ([5f699a7](https://github.com/kikiutils/rust/commit/5f699a7))
+
+### 💅 Refactors
+
+- **logger:** Use Jiff for log timestamps ([0630e10](https://github.com/kikiutils/rust/commit/0630e10))
+- Rewrite dependency upgrader in TypeScript ([e2e06bd](https://github.com/kikiutils/rust/commit/e2e06bd))
+
+### 🏡 Chore
+
+- **vscode:** Run clippy for rust-analyzer checks ([d7b194b](https://github.com/kikiutils/rust/commit/d7b194b))
+- Update editorconfig ([0a91b81](https://github.com/kikiutils/rust/commit/0a91b81))
+- Update fam script ([67a0667](https://github.com/kikiutils/rust/commit/67a0667))
+- **scripts:** Unify the shell script header ([ff3bb11](https://github.com/kikiutils/rust/commit/ff3bb11))
+- Remove bundled scripts and tidy cargo comments ([f584d04](https://github.com/kikiutils/rust/commit/f584d04))
+- Set up scripts-kit tooling ([3b382ee](https://github.com/kikiutils/rust/commit/3b382ee))
+- Address scripts-kit setup review ([c7b66f6](https://github.com/kikiutils/rust/commit/c7b66f6))
+- **release:** Run changelogen and version lookup with the pinned Bun ([a24a8ee](https://github.com/kikiutils/rust/commit/a24a8ee))
+- Upgrade deps ([9b22b03](https://github.com/kikiutils/rust/commit/9b22b03))
+
+### 🤖 CI
+
+- Lint scripts in the checks job ([de759eb](https://github.com/kikiutils/rust/commit/de759eb))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.2.0
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.1.2...v1.2.0)
