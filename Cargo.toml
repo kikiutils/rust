@@ -219,7 +219,7 @@ mimalloc = { version = "0.1.52", optional = true }
 
 # Linux-only deps.
 [target.'cfg(target_os = "linux")'.dependencies]
-tikv-jemallocator = { version = "0.8.0", features = ["background_threads_runtime_support", "background_threads"], optional = true }
+tikv-jemallocator = { version = "0.8.0", features = ["background_threads"], optional = true }
 
 # macOS-only deps.
 [target.'cfg(target_os = "macos")'.dependencies]
