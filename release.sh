@@ -1,11 +1,12 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 set -euo pipefail
+shopt -s inherit_errexit
 
 SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-if [ -n "$(git status --porcelain)" ]; then
+if [[ -n "$(git status --porcelain)" ]]; then
     echo 'Error: There are uncommitted changes in your working directory'
     echo 'Please commit or discard the changes before proceeding'
     exit 1
@@ -16,10 +17,10 @@ cargo lint
 cargo t --all-features
 cargo b --all-features
 
-pnpx changelogen@latest --bump --hideAuthorEmail
-new_version=$(node -p "require('./package.json').version")
-cargo set-version "$new_version"
+scripts/kit/run.sh x --bun changelogen@latest --bump --hideAuthorEmail
+new_version="$(scripts/kit/run.sh -p "require('./package.json').version")"
+cargo set-version "${new_version}"
 git checkout -- ./CHANGELOG.md ./package.json
 git add ./Cargo.toml
-pnpx changelogen@latest --hideAuthorEmail --push --release
+scripts/kit/run.sh x --bun changelogen@latest --hideAuthorEmail --push --release
 cargo publish
