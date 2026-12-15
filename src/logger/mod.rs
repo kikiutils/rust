@@ -294,10 +294,21 @@ fn resolve_ansi(mode: LoggerAnsiMode, stream: LoggerConsoleStream) -> bool {
                 LoggerConsoleStream::Stderr => io::stderr().is_terminal(),
             };
 
-            is_terminal && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+            is_terminal && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()) && enable_virtual_terminal()
         },
         LoggerAnsiMode::Never => false,
     }
+}
+
+/// Consoles other than Windows Terminal keep escape sequences as text until a program turns this on.
+#[cfg(windows)]
+fn enable_virtual_terminal() -> bool {
+    nu_ansi_term::enable_ansi_support().is_ok()
+}
+
+#[cfg(not(windows))]
+const fn enable_virtual_terminal() -> bool {
+    true
 }
 
 #[cfg(test)]

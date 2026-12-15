@@ -171,6 +171,7 @@ logger = [
   "dep:foldhash",
   "dep:jiff",
   "dep:memchr",
+  "dep:nu-ansi-term",
   "dep:pathkit",
   "dep:tracing",
   "dep:tracing-log",
@@ -216,6 +217,7 @@ tracing-subscriber = { version = ">=0.3.20, <0.4", features = ["env-filter"], op
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { version = "0.1.52", optional = true }
+nu-ansi-term = { version = ">=0.50.0, <0.51", optional = true }
 
 # Linux-only deps.
 [target.'cfg(target_os = "linux")'.dependencies]
