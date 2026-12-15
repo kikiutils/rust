@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.4.1
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.4.0...v1.4.1)
+
+### 🏡 Chore
+
+- Upgrade deps ([5b11204](https://github.com/kikiutils/rust/commit/5b11204))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.4.0
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.3.1...v1.4.0)
