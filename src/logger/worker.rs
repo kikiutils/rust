@@ -53,14 +53,11 @@ impl LoggerWorkerGuard {
     }
 
     pub(super) fn flush(&self) -> anyhow::Result<()> {
-        let (ack_sender, ack_receiver) = std::sync::mpsc::sync_channel(0);
-        self.sender
-            .send(LoggerCommand::Flush(ack_sender))
-            .context("failed to send logger flush command")?;
+        flush_worker(&self.sender)
+    }
 
-        ack_receiver
-            .recv()
-            .context("failed to receive logger flush acknowledgement")
+    pub(super) fn sender(&self) -> &std::sync::mpsc::SyncSender<LoggerCommand> {
+        &self.sender
     }
 
     pub(super) fn shutdown(&mut self) -> anyhow::Result<()> {
@@ -134,6 +131,17 @@ pub(super) fn spawn_worker(
             sender,
         },
     ))
+}
+
+pub(super) fn flush_worker(sender: &std::sync::mpsc::SyncSender<LoggerCommand>) -> anyhow::Result<()> {
+    let (ack_sender, ack_receiver) = std::sync::mpsc::sync_channel(0);
+    sender
+        .send(LoggerCommand::Flush(ack_sender))
+        .context("failed to send logger flush command")?;
+
+    ack_receiver
+        .recv()
+        .context("failed to receive logger flush acknowledgement")
 }
 
 fn run_worker(
