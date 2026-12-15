@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.4.0
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.3.1...v1.4.0)
+
+### 🚀 Enhancements
+
+- **logger:** Add install_panic_hook ([78f34df](https://github.com/kikiutils/rust/commit/78f34df))
+- **logger:** Install panic hook from init_logger by default ([6478c93](https://github.com/kikiutils/rust/commit/6478c93))
+- **logger:** Add global flush and exit ([b48c3ba](https://github.com/kikiutils/rust/commit/b48c3ba))
+
+### 💅 Refactors
+
+- Mark QueueWriter must_use and inline MutexGuard path ([7662be2](https://github.com/kikiutils/rust/commit/7662be2))
+
+### 🏡 Chore
+
+- **lint:** Deny self-named module files and std hash collections ([a119994](https://github.com/kikiutils/rust/commit/a119994))
+- Upgrade deps ([9003576](https://github.com/kikiutils/rust/commit/9003576))
+- Upgrade deps ([cc69ff1](https://github.com/kikiutils/rust/commit/cc69ff1))
+- Upgrade deps ([ce8e04d](https://github.com/kikiutils/rust/commit/ce8e04d))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.3.1
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.3.0...v1.3.1)
