@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.3.1
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.3.0...v1.3.1)
+
+### 🩹 Fixes
+
+- **scripts:** Skip the Cargo upgrade in a workspace without packages ([828a2e1](https://github.com/kikiutils/rust/commit/828a2e1))
+- **scripts:** Drop the partial clone's .git before installing Mordant ([dcd885d](https://github.com/kikiutils/rust/commit/dcd885d))
+- **scripts:** Let Dylint's driver build accept the profile rustflags the lint fix sets ([c5bc4e8](https://github.com/kikiutils/rust/commit/c5bc4e8))
+- **logger:** Enable Windows virtual terminal processing for auto ANSI ([5303ba2](https://github.com/kikiutils/rust/commit/5303ba2))
+
+### 💅 Refactors
+
+- Move the scripts onto the consolidated kit API ([50233c4](https://github.com/kikiutils/rust/commit/50233c4))
+
+### 📦 Build
+
+- Default release profile to thin LTO with unwind ([8c5f65b](https://github.com/kikiutils/rust/commit/8c5f65b))
+- Install Mordant from the Bun repository ([d0bbe72](https://github.com/kikiutils/rust/commit/d0bbe72))
+
+### 🏡 Chore
+
+- Upgrade deps ([855b0b5](https://github.com/kikiutils/rust/commit/855b0b5))
+- Upgrade deps ([95c231e](https://github.com/kikiutils/rust/commit/95c231e))
+- Upgrade deps ([3d34a87](https://github.com/kikiutils/rust/commit/3d34a87))
+- Upgrade deps ([def2956](https://github.com/kikiutils/rust/commit/def2956))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.3.0
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.2.0...v1.3.0)
