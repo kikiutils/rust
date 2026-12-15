@@ -3,7 +3,6 @@ use std::{
     future::Future,
     sync::{
         Arc,
-        MutexGuard,
         PoisonError,
     },
     time::Duration,
@@ -255,7 +254,7 @@ impl TaskManager {
         parent.map_or_else(CancellationToken::new, CancellationToken::child_token)
     }
 
-    fn root(&self) -> MutexGuard<'_, CancellationToken> {
+    fn root(&self) -> std::sync::MutexGuard<'_, CancellationToken> {
         // The guarded token stays valid even if a holder panicked.
         self.inner.root.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -68,6 +68,7 @@ impl QueueMakeWriter {
 
 /// Dropping a nonempty writer submits its writes together as one queue entry.
 #[derive(Debug)]
+#[must_use]
 pub(super) struct QueueWriter<'a> {
     bytes: Vec<u8>,
     queue: &'a QueueMakeWriter,
