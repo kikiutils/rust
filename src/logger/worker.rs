@@ -15,6 +15,10 @@ use anyhow::{
     Context,
     anyhow,
 };
+use tracing::{
+    Dispatch,
+    dispatcher,
+};
 use tracing_subscriber::fmt::{
     format::Writer,
     time::FormatTime,
@@ -115,7 +119,11 @@ pub(super) fn spawn_worker(
     let worker_dropped = Arc::clone(&dropped);
     let handle = thread::Builder::new()
         .name(name.to_owned())
-        .spawn(move || run_worker(&receiver, &mut sink, &worker_dropped, timer))
+        .spawn(move || {
+            // An event emitted here, such as by a panic hook, could block on this worker's own full queue.
+            let _no_logging = dispatcher::set_default(&Dispatch::none());
+            run_worker(&receiver, &mut sink, &worker_dropped, timer);
+        })
         .with_context(|| format!("failed to spawn {name} worker"))?;
 
     Ok((

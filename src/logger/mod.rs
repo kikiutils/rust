@@ -5,6 +5,7 @@ use std::{
         self,
         IsTerminal,
     },
+    panic,
 };
 
 use anyhow::{
@@ -277,6 +278,17 @@ pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
     tracing::subscriber::set_global_default(subscriber).context("failed to initialize tracing subscriber")?;
 
     Ok(logger_guard)
+}
+
+/// Chains a panic hook that emits each panic as an error event with target `panic`, then runs the
+/// previous hook. Panics on the logger's own worker threads are not emitted. Use it when stderr is not
+/// captured, such as under a service manager.
+pub fn install_panic_hook() {
+    let previous_hook = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        tracing::error!(target: "panic", panic = %info, "panicked");
+        previous_hook(info);
+    }));
 }
 
 fn parse_filter(directives: &str, output: &str) -> anyhow::Result<EnvFilter> {
