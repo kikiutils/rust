@@ -25,6 +25,7 @@ const ENV_LOGGER_FILE_DIR: &str = "LOGGER_FILE_DIR";
 const ENV_LOGGER_FILE_ENABLED: &str = "LOGGER_FILE_ENABLED";
 const ENV_LOGGER_FILE_FILTER: &str = "LOGGER_FILE_FILTER";
 const ENV_LOGGER_FILE_MAX_TARGETS: &str = "LOGGER_FILE_MAX_TARGETS";
+const ENV_LOGGER_PANIC_HOOK: &str = "LOGGER_PANIC_HOOK";
 const ENV_LOGGER_QUEUE_CAPACITY: &str = "LOGGER_QUEUE_CAPACITY";
 const ENV_LOGGER_QUEUE_FULL_POLICY: &str = "LOGGER_QUEUE_FULL_POLICY";
 const ENV_LOGGER_TIMESTAMP_OFFSET: &str = "LOGGER_TIMESTAMP_OFFSET";
@@ -177,6 +178,8 @@ impl LoggerQueueOptions {
 pub struct LoggerInitOptions {
     pub console_output: Option<LoggerConsoleOutputOptions>,
     pub file_output: Option<LoggerFileOutputOptions>,
+    /// Makes [`init_logger`](super::init_logger) call [`install_panic_hook`](super::install_panic_hook).
+    pub panic_hook: bool,
     pub queue: LoggerQueueOptions,
     pub timestamp: LoggerTimestampOptions,
 }
@@ -186,6 +189,7 @@ impl Default for LoggerInitOptions {
         Self {
             console_output: Some(LoggerConsoleOutputOptions::default()),
             file_output: None,
+            panic_hook: true,
             queue: LoggerQueueOptions::default(),
             timestamp: LoggerTimestampOptions::default(),
         }
@@ -213,8 +217,14 @@ impl LoggerInitOptions {
         self
     }
 
+    #[must_use]
+    pub fn without_panic_hook(mut self) -> Self {
+        self.panic_hook = false;
+        self
+    }
+
     /// Keys: `RUST_LOG`, `LOGGER_CONSOLE_{ANSI,ENABLED,FILTER,STREAM,TARGET}`,
-    /// `LOGGER_FILE_{DIR,ENABLED,FILTER,MAX_TARGETS}`, `LOGGER_QUEUE_{CAPACITY,FULL_POLICY}`,
+    /// `LOGGER_FILE_{DIR,ENABLED,FILTER,MAX_TARGETS}`, `LOGGER_PANIC_HOOK`, `LOGGER_QUEUE_{CAPACITY,FULL_POLICY}`,
     /// `LOGGER_TIMESTAMP_{OFFSET,TIME_ZONE}`. Booleans accept `1/true/yes/y/on` and `0/false/no/n/off`;
     /// `ANSI` also accepts `auto/always/never`, `STREAM` `stdout/stderr`, `FULL_POLICY`
     /// `block/drop_newest`, and `TIME_ZONE` `local/utc`.
@@ -282,6 +292,7 @@ impl LoggerInitOptions {
         Ok(Self {
             console_output,
             file_output,
+            panic_hook: env.bool(ENV_LOGGER_PANIC_HOOK, true)?,
             queue: LoggerQueueOptions {
                 capacity: env.parse(
                     ENV_LOGGER_QUEUE_CAPACITY,

@@ -173,6 +173,7 @@ impl LoggerGuard {
 /// Spawns the workers. Per-layer filters require a subscriber built on [`Registry`].
 /// To also install the `log` bridge, install the subscriber with
 /// [`SubscriberInitExt::try_init`](tracing_subscriber::util::SubscriberInitExt::try_init).
+/// [`LoggerInitOptions::panic_hook`] is ignored; call [`install_panic_hook`] if needed.
 ///
 /// # Errors
 ///
@@ -253,7 +254,8 @@ where
     Ok((layers.boxed(), logger_guard))
 }
 
-/// Installs a global subscriber with [`build_logger`]'s layer and the `log` bridge.
+/// Installs a global subscriber with [`build_logger`]'s layer, the `log` bridge, and, unless disabled,
+/// [`install_panic_hook`].
 ///
 /// # Errors
 ///
@@ -266,6 +268,7 @@ pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
         bail!("failed to initialize tracing subscriber: a default subscriber is already set");
     }
 
+    let panic_hook = options.panic_hook;
     let (layer, logger_guard) = build_logger::<Registry>(options)?;
     let subscriber = registry().with(layer);
     // Install the `log` bridge first: `try_init` would set the global subscriber before failing on an
@@ -276,6 +279,9 @@ pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
         .context("failed to initialize log bridge: a log logger is already set")?;
 
     tracing::subscriber::set_global_default(subscriber).context("failed to initialize tracing subscriber")?;
+    if panic_hook {
+        install_panic_hook();
+    }
 
     Ok(logger_guard)
 }
