@@ -127,7 +127,15 @@ impl LogSink for FileSink {
 }
 
 impl FileSink {
-    pub(super) fn new(base_dir: Path, max_targets: Option<usize>) -> anyhow::Result<Self> {
+    pub(super) fn new(base_dir: &Path, max_targets: Option<usize>) -> anyhow::Result<Self> {
+        // Targets open lazily, so a later working-directory change must not move them. An empty
+        // path, which `absolute` rejects, logs into the working directory as it did before.
+        let base_dir = if base_dir.as_os_str().is_empty() {
+            Path::new(std::env::current_dir()?)
+        } else {
+            base_dir.absolute()?
+        };
+
         base_dir.create_dir_all_sync()?;
         let fallback = open_file(&base_dir, FALLBACK_FILE)?;
 
@@ -242,7 +250,7 @@ mod tests {
     fn file_sink_routes_events_by_target() -> anyhow::Result<()> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let base_dir = path!(env::temp_dir()) / format!("kikiutils-logger-file-sink-{nanos}");
-        let mut sink = FileSink::new(base_dir.clone(), None)?;
+        let mut sink = FileSink::new(&base_dir, None)?;
 
         sink.write_event(b"x\0first\n");
         // `x.log` is a file, so `x.log/y.log` cannot be created under it.

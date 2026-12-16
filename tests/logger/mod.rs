@@ -214,6 +214,44 @@ fn exit_flushes_the_global_logger_without_a_panic_hook() -> anyhow::Result<()> {
 }
 
 #[test]
+fn relative_file_dir_stays_put_when_the_working_directory_changes() -> anyhow::Result<()> {
+    let Some(dir) = env::var_os(CHILD_LOG_DIR) else {
+        let log_dir = unique_temp_dir();
+        let output = run_logger_child(
+            "logger::relative_file_dir_stays_put_when_the_working_directory_changes",
+            &log_dir,
+        )?;
+
+        log_dir.remove_dir_all_sync()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{output:?}");
+        return Ok(());
+    };
+
+    let root = path!(dir).absolute()?;
+    let (start, moved) = (&root / "start", &root / "moved");
+    start.create_dir_all_sync()?;
+    moved.create_dir_all_sync()?;
+    env::set_current_dir(start.as_path())?;
+    let (layer, guard) = build_logger(
+        LoggerInitOptions::default()
+            .without_console_output()
+            .with_file_output(LoggerFileOutputOptions::new("logs")),
+    )?;
+
+    env::set_current_dir(moved.as_path())?;
+    tracing::subscriber::with_default(Registry::default().with(layer), || {
+        event!(target: "later", Level::INFO, "after chdir");
+    });
+
+    guard.shutdown()?;
+    let content = (&start / "logs" / "later.log").read_to_string_sync()?;
+    assert!(content.ends_with(" INFO later: after chdir\n"), "{content:?}");
+    assert!(!(&moved / "logs").try_exists_sync()?);
+    Ok(())
+}
+
+#[test]
 fn build_logger_rejects_oversized_queue_without_side_effects() -> anyhow::Result<()> {
     let log_dir = unique_temp_dir();
     let capacity = NonZeroUsize::new(LoggerQueueOptions::MAX_CAPACITY + 1).context("capacity must be non-zero")?;
