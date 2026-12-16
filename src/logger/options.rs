@@ -67,7 +67,8 @@ pub enum LoggerConsoleStream {
 #[non_exhaustive]
 pub enum LoggerQueueFullPolicy {
     /// The thread emitting the event waits for queue space, which also stalls an async runtime worker
-    /// thread that logs.
+    /// thread that logs. Holding a lock on the console stream while waiting deadlocks, because the
+    /// console worker needs that lock to drain the queue.
     Block,
     /// Dropped events are counted in [`LoggerGuard::dropped_count`](super::LoggerGuard::dropped_count).
     /// While the worker runs, it also reports them after its next batch with a `WARN kikiutils::logger`
@@ -119,7 +120,8 @@ impl LoggerConsoleOutputOptions {
 /// Each `::`-separated target segment becomes a path component. Leading and trailing dots are
 /// stripped, empty components are skipped, and characters outside ASCII letters, digits, `-_.`
 /// become underscores. The resulting path gets a `.log` suffix under `base_dir`. An empty path
-/// maps to `_default.log`. A NUL ends the routing prefix.
+/// maps to `_default.log`. A NUL ends the routing prefix. A relative `base_dir` resolves against
+/// the working directory at logger creation.
 /// The worker retains open files and remembers failed opens as routes to `_fallback.log`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -380,7 +382,7 @@ impl<F: Fn(&str) -> Option<OsString>> EnvReader<F> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
             None
-        } else if trimmed.len() == value.capacity() {
+        } else if trimmed.len() == value.len() {
             Some(value)
         } else {
             Some(trimmed.to_owned())

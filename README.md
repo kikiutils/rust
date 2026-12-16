@@ -28,7 +28,7 @@ No features are enabled by default.
 | `global-allocator` | A platform-specific `GlobalAllocator` for use with `#[global_allocator]` |
 | `logger` | A `tracing` layer with background console output and per-target file output |
 | `signal` | `wait_for_shutdown_signal` for the platform's shutdown signals |
-| `task` | `TaskManager`, which tracks Tokio tasks and cancels them on shutdown |
+| `task` | `TaskManager`, which tracks Tokio tasks and cancels their tokens on shutdown |
 
 ## License
 
