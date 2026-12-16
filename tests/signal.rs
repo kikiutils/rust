@@ -73,6 +73,16 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     assert_eq!(outcome, ShutdownOutcome::Completed);
     assert!(manager.is_empty());
 
+    // A reopen after the cancellation the shutdown waits for leaves the new root running.
+    let manager = TaskManager::new();
+    let mut shutdown = pin!(manager.shutdown_on_signal(COMPLETION_TIMEOUT));
+    poll_pending(shutdown.as_mut()).await;
+    manager.cancel();
+    manager.reopen();
+    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    assert_eq!(outcome, ShutdownOutcome::Completed);
+    assert!(!manager.is_cancelled());
+
     let manager = TaskManager::new();
     let stuck = manager.spawn(std::future::pending::<()>());
     manager.cancel();

@@ -111,8 +111,8 @@ impl TaskManager {
     ///
     /// # Panics
     ///
-    /// See [`shutdown_with_timeout`](Self::shutdown_with_timeout) for the grace timeout. On Unix,
-    /// listening for signals requires Tokio's I/O driver.
+    /// Starting the grace period requires Tokio's time driver. On Unix, listening for signals
+    /// requires Tokio's I/O driver.
     #[cfg(feature = "signal")]
     pub async fn shutdown_on_signal(&self, grace: Duration) -> std::io::Result<ShutdownOutcome> {
         let signalled = self.cancel_on_shutdown_signal().await?.is_some();
@@ -128,7 +128,8 @@ impl TaskManager {
             // A signal that arrived before the deadline wins over a timeout seen in the same poll.
             biased;
             Ok(signal) = forced => Ok(ShutdownOutcome::Forced(signal)),
-            result = self.shutdown_with_timeout(grace) => Ok(match result {
+            // The captured root is already cancelled. Cancelling again would reach a root installed by a later `reopen`.
+            result = tokio::time::timeout(grace, self.wait()) => Ok(match result {
                 Ok(()) => ShutdownOutcome::Completed,
                 Err(_) => ShutdownOutcome::TimedOut,
             }),
