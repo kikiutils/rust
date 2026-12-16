@@ -122,6 +122,10 @@ mod tests {
         assert_eq!(bytes, b"first\n");
         assert!(matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
 
+        drop(receiver);
+        queue.make_writer().write_all(b"after disconnect\n")?;
+        assert_eq!(dropped.load(Ordering::Relaxed), 2);
+
         Ok(())
     }
 }

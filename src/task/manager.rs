@@ -197,9 +197,8 @@ impl TaskManager {
         self.inner.tracker.spawn(future)
     }
 
-    /// Like [`spawn_with_token`](Self::spawn_with_token), but cancels the manager once the task ends
-    /// for any reason, including returning early, panicking or being aborted. Tasks that ignore their
-    /// token, or were spawned without one, keep running.
+    /// When the task returns, panics, or is aborted (even before its first poll), it cancels the root
+    /// captured at spawn. Tasks that ignore cancellation and any new root from [`reopen`](Self::reopen) are unaffected.
     pub fn spawn_critical<F, Fut>(&self, f: F) -> tokio::task::JoinHandle<Fut::Output>
     where
         F: FnOnce(CancellationToken) -> Fut,

@@ -1,6 +1,7 @@
 use std::{
     env,
     num::NonZeroUsize,
+    panic,
     process,
     sync::atomic::{
         AtomicUsize,
@@ -14,6 +15,7 @@ use std::{
 
 use anyhow::Context;
 use kikiutils::logger::{
+    self,
     build_logger,
     init_logger,
     options::{
@@ -41,9 +43,30 @@ use tracing_subscriber::{
     layer::SubscriberExt,
 };
 
+const CHILD_LOG_DIR: &str = "KIKIUTILS_TEST_CHILD_LOG_DIR";
+
+// Keep the global subscriber, panic hook and process exits out of concurrent tests.
+fn run_logger_child(test: &str, dir: &Path) -> std::io::Result<process::Output> {
+    process::Command::new(env::current_exe()?)
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD_LOG_DIR, dir.as_path())
+        .output()
+}
+
 #[test]
 fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
-    let log_dir = unique_temp_dir();
+    let Some(dir) = env::var_os(CHILD_LOG_DIR) else {
+        let output = run_logger_child(
+            "logger::init_logger_writes_filtered_events_to_target_files",
+            &unique_temp_dir(),
+        )?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{output:?}");
+        return Ok(());
+    };
+
+    let log_dir = path!(dir);
     let invalid = init_logger(
         LoggerInitOptions::default()
             .with_console_output(LoggerConsoleOutputOptions::default().with_filter("info,[invalid"))
@@ -56,6 +79,12 @@ fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
     );
 
     assert!(!log_dir.try_exists_sync()?);
+
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        tracing::warn!(target: "panic", "previous hook");
+        previous(info);
+    }));
 
     // tokio-rs/tracing#2519 needs a probe enabled on just one output before an event enabled on both.
     let logger_guard = init_logger(
@@ -91,7 +120,13 @@ fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
     let _ = tracing::enabled!(target: "logger_integration::probe", Level::INFO);
     event!(target: "logger_integration::shared", Level::INFO, "after enabled check");
 
-    logger_guard.flush()?;
+    let _ = panic::catch_unwind(|| panic!("caught panic"));
+    logger::flush()?;
+
+    let panics = (&log_dir / "panic.log").read_to_string_sync()?;
+    assert_eq!(panics.matches(" ERROR panic: panicked").count(), 1, "{panics}");
+    assert!(panics.contains("caught panic"), "{panics}");
+    assert!(panics.ends_with(" WARN panic: previous hook\n"), "{panics}");
 
     let content = (&log_dir / "logger_integration" / "bad_target_.log").read_to_string_sync()?;
     let lines = content.lines().collect::<Vec<_>>();
@@ -134,6 +169,10 @@ fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
     event!(target: "logger_integration::shutdown", Level::INFO, "before shutdown");
     assert_eq!(logger_guard.dropped_count(), 0);
     logger_guard.shutdown()?;
+    assert_eq!(
+        logger::flush().unwrap_err().to_string(),
+        "failed to send logger flush command"
+    );
 
     let shutdown = (&log_dir / "logger_integration" / "shutdown.log").read_to_string_sync()?;
     assert!(
@@ -143,6 +182,34 @@ fn init_logger_writes_filtered_events_to_target_files() -> anyhow::Result<()> {
 
     log_dir.remove_dir_all_sync()?;
 
+    Ok(())
+}
+
+#[test]
+fn exit_flushes_the_global_logger_without_a_panic_hook() -> anyhow::Result<()> {
+    if let Some(dir) = env::var_os(CHILD_LOG_DIR) {
+        let _guard = init_logger(
+            LoggerInitOptions::default()
+                .without_panic_hook()
+                .with_file_output(LoggerFileOutputOptions::new(path!(dir))),
+        )?;
+
+        let _ = panic::catch_unwind(|| panic!("unlogged panic"));
+        event!(target: "exit", Level::INFO, "last event");
+        logger::exit(23);
+    }
+
+    let log_dir = unique_temp_dir();
+    let output = run_logger_child("logger::exit_flushes_the_global_logger_without_a_panic_hook", &log_dir)?;
+
+    assert_eq!(output.status.code(), Some(23), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(" INFO exit: last event"), "{stdout:?}");
+    assert!(!stdout.contains('\x1b'), "{stdout:?}");
+    assert!(!(&log_dir / "panic.log").try_exists_sync()?);
+    let content = (&log_dir / "exit.log").read_to_string_sync()?;
+    log_dir.remove_dir_all_sync()?;
+    assert!(content.ends_with(" INFO exit: last event\n"), "{content:?}");
     Ok(())
 }
 
@@ -272,9 +339,7 @@ async fn incomplete_shutdown_flushes_warning_before_exit() -> anyhow::Result<()>
 
     use kikiutils::task::manager::TaskManager;
 
-    const LOG_DIR: &str = "KIKIUTILS_TEST_SHUTDOWN_LOG_DIR";
-
-    if let Some(dir) = env::var_os(LOG_DIR) {
+    if let Some(dir) = env::var_os(CHILD_LOG_DIR) {
         let guard = init_logger(
             LoggerInitOptions::default()
                 .without_console_output()
@@ -291,17 +356,8 @@ async fn incomplete_shutdown_flushes_warning_before_exit() -> anyhow::Result<()>
     }
 
     let log_dir = unique_temp_dir();
-    let output = process::Command::new(env::current_exe()?)
-        .args(["--exact", "logger::incomplete_shutdown_flushes_warning_before_exit"])
-        .env(LOG_DIR, log_dir.as_path())
-        .output()?;
-
-    assert_eq!(
-        output.status.code(),
-        Some(130),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    let output = run_logger_child("logger::incomplete_shutdown_flushes_warning_before_exit", &log_dir)?;
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
 
     let completed = (&log_dir / "shutdown.log").read_to_string_sync()?;
     let warning = (&log_dir / "kikiutils/task/manager.log").read_to_string_sync()?;

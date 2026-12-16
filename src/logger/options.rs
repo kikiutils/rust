@@ -48,7 +48,8 @@ macro_rules! setter {
 #[non_exhaustive]
 pub enum LoggerAnsiMode {
     Always,
-    /// Enabled when the console stream is a terminal and `NO_COLOR` is unset or empty.
+    /// Requires a terminal and an unset or empty `NO_COLOR`.
+    /// On Windows, enabling virtual terminal processing must also succeed.
     #[default]
     Auto,
     Never,
@@ -178,7 +179,7 @@ impl LoggerQueueOptions {
 pub struct LoggerInitOptions {
     pub console_output: Option<LoggerConsoleOutputOptions>,
     pub file_output: Option<LoggerFileOutputOptions>,
-    /// Makes [`init_logger`](super::init_logger) call [`install_panic_hook`](super::install_panic_hook).
+    /// [`init_logger`](super::init_logger) installs the panic hook by default.
     pub panic_hook: bool,
     pub queue: LoggerQueueOptions,
     pub timestamp: LoggerTimestampOptions,
@@ -223,11 +224,12 @@ impl LoggerInitOptions {
         self
     }
 
-    /// Keys: `RUST_LOG`, `LOGGER_CONSOLE_{ANSI,ENABLED,FILTER,STREAM,TARGET}`,
-    /// `LOGGER_FILE_{DIR,ENABLED,FILTER,MAX_TARGETS}`, `LOGGER_PANIC_HOOK`, `LOGGER_QUEUE_{CAPACITY,FULL_POLICY}`,
-    /// `LOGGER_TIMESTAMP_{OFFSET,TIME_ZONE}`. Booleans accept `1/true/yes/y/on` and `0/false/no/n/off`;
-    /// `ANSI` also accepts `auto/always/never`, `STREAM` `stdout/stderr`, `FULL_POLICY`
-    /// `block/drop_newest`, and `TIME_ZONE` `local/utc`.
+    /// Reads `RUST_LOG`, `LOGGER_CONSOLE_{ANSI,ENABLED,FILTER,STREAM,TARGET}`,
+    /// `LOGGER_FILE_{DIR,ENABLED,FILTER,MAX_TARGETS}`, `LOGGER_PANIC_HOOK`,
+    /// `LOGGER_QUEUE_{CAPACITY,FULL_POLICY}`, and `LOGGER_TIMESTAMP_{OFFSET,TIME_ZONE}`.
+    /// Booleans accept `1/true/yes/y/on` and `0/false/no/n/off`. `ANSI` also accepts
+    /// `auto/always/never`, `STREAM` accepts `stdout/stderr`, `FULL_POLICY` accepts
+    /// `block/drop_newest`, and `TIME_ZONE` accepts `local/utc`.
     ///
     /// Blank values count as unset. Non-Unicode values do too, except that file logging rejects a
     /// non-Unicode `LOGGER_FILE_MAX_TARGETS`. Only boolean and enum options ignore ASCII case.
@@ -470,7 +472,6 @@ mod tests {
         let defaults = from_pairs(&[])?;
         let console = defaults.console_output.unwrap();
         assert_eq!(console.filter, "info");
-        assert_eq!(console.stream, LoggerConsoleStream::Stdout);
         assert!(defaults.file_output.is_none());
 
         let custom_default = "warn,app=info";
@@ -500,11 +501,9 @@ mod tests {
     #[test]
     fn from_env_parses_enum_aliases_and_defaults() -> anyhow::Result<()> {
         for (value, expected) in [
-            ("stdout", LoggerConsoleStream::Stdout),
             ("  StDoUt  ", LoggerConsoleStream::Stdout),
-            ("stderr", LoggerConsoleStream::Stderr),
             ("  StDeRr  ", LoggerConsoleStream::Stderr),
-            ("  ", LoggerConsoleStream::default()),
+            ("  ", LoggerConsoleStream::Stdout),
         ] {
             let options = from_pairs(&[(ENV_LOGGER_CONSOLE_STREAM, value)])?;
             assert_eq!(
@@ -520,7 +519,7 @@ mod tests {
             ("never", LoggerAnsiMode::Never),
             ("true", LoggerAnsiMode::Always),
             ("off", LoggerAnsiMode::Never),
-            ("  ", LoggerAnsiMode::default()),
+            ("  ", LoggerAnsiMode::Auto),
         ] {
             let options = from_pairs(&[(ENV_LOGGER_CONSOLE_ANSI, value)])?;
             assert_eq!(
@@ -533,7 +532,7 @@ mod tests {
         for (value, expected) in [
             ("block", LoggerQueueFullPolicy::Block),
             ("  DrOp_NeWeSt  ", LoggerQueueFullPolicy::DropNewest),
-            ("  ", LoggerQueueFullPolicy::default()),
+            ("  ", LoggerQueueFullPolicy::DropNewest),
         ] {
             let options = from_pairs(&[(ENV_LOGGER_QUEUE_FULL_POLICY, value)])?;
             assert_eq!(options.queue.full_policy, expected, "{value:?}");
@@ -542,7 +541,7 @@ mod tests {
         for (value, expected) in [
             ("local", LoggerTimeZone::Local),
             ("  UtC  ", LoggerTimeZone::Utc),
-            ("  ", LoggerTimeZone::default()),
+            ("  ", LoggerTimeZone::Local),
         ] {
             let options = from_pairs(&[(ENV_LOGGER_TIMESTAMP_TIME_ZONE, value)])?;
             assert_eq!(options.timestamp.time_zone, expected, "{value:?}");
@@ -553,7 +552,11 @@ mod tests {
 
     #[test]
     fn from_env_parses_toggles_and_queue_capacity() -> anyhow::Result<()> {
-        let options = from_pairs(&[(ENV_LOGGER_CONSOLE_ENABLED, "false")])?;
+        let options = from_pairs(&[
+            (ENV_LOGGER_CONSOLE_ENABLED, "false"),
+            (ENV_LOGGER_CONSOLE_STREAM, "invalid"),
+        ])?;
+
         assert!(options.console_output.is_none());
 
         let options = from_pairs(&[(ENV_LOGGER_CONSOLE_TARGET, "false")])?;
@@ -567,11 +570,12 @@ mod tests {
             assert_eq!(options.queue.capacity.get(), expected);
         }
 
-        let options = from_pairs(&[(ENV_LOGGER_TIMESTAMP_OFFSET, "yes")])?;
+        let options = from_pairs(&[(ENV_LOGGER_TIMESTAMP_OFFSET, "yes"), (ENV_LOGGER_PANIC_HOOK, " nO ")])?;
+        assert!(!options.panic_hook);
         assert!(options.timestamp.include_offset);
-        assert_eq!(options.timestamp.time_zone, LoggerTimeZone::Local);
 
         let options = from_pairs(&[])?;
+        assert!(options.panic_hook);
         assert!(!options.timestamp.include_offset);
 
         Ok(())
@@ -613,10 +617,13 @@ mod tests {
         );
 
         let capacity_error = format!("a positive integer up to {}", LoggerQueueOptions::MAX_CAPACITY);
+        let overflow = (usize::MAX as u128 + 1).to_string();
         for (key, value, expected) in [
             (ENV_LOGGER_FILE_MAX_TARGETS, "-1", "a non-negative integer"),
+            (ENV_LOGGER_FILE_MAX_TARGETS, &overflow, "a non-negative integer"),
             (ENV_LOGGER_CONSOLE_STREAM, "stdin", "one of stdout, stderr"),
             (ENV_LOGGER_CONSOLE_ENABLED, "maybe", "a boolean value"),
+            (ENV_LOGGER_PANIC_HOOK, "maybe", "a boolean value"),
             (ENV_LOGGER_QUEUE_CAPACITY, "-1", &capacity_error),
             (ENV_LOGGER_QUEUE_CAPACITY, "0", &capacity_error),
             (ENV_LOGGER_QUEUE_CAPACITY, "1048577", &capacity_error),

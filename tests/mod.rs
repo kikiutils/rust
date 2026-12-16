@@ -10,7 +10,7 @@ const _: fn() = || {
         feature = "signal",
         feature = "task"
     ))]
-    fn shareable<T: Send + Sync + Unpin>() {}
+    fn shareable<T: std::fmt::Debug + Send + Sync + Unpin>() {}
 
     #[cfg(feature = "atomic-enum-cell")]
     {
@@ -18,7 +18,7 @@ const _: fn() = || {
             AtomicEnumCell,
             TransitionError,
         };
-        fn transition_error<T: std::error::Error + Send + Sync + Unpin>() {}
+        fn transition_error<T: std::error::Error + Copy + Eq + Send + Sync + Unpin>() {}
 
         shareable::<AtomicEnumCell<u8>>();
         transition_error::<TransitionError<u8>>();

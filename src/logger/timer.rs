@@ -217,7 +217,6 @@ mod tests {
             .unwrap();
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        // Also fails if a rename makes the child run no test at all.
         assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
     }
 }

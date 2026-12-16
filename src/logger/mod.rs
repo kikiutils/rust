@@ -80,7 +80,6 @@ use self::{
 
 type BoxedLayer<S> = Box<dyn Layer<S> + Send + Sync + 'static>;
 
-/// Lets code without the guard flush the workers [`init_logger`] started.
 static GLOBAL_WORKERS: OnceLock<Box<[std::sync::mpsc::SyncSender<LoggerCommand>]>> = OnceLock::new();
 
 /// Tracing caches span fields by formatter type. Distinct types isolate each output's ANSI setting
@@ -135,7 +134,7 @@ where
 }
 
 /// Drop flushes and joins the workers. Use [`LoggerGuard::shutdown`] to observe worker panics.
-/// [`process::exit`] skips Drop; flush first, or use [`exit`] when the logger came from [`init_logger`].
+/// [`process::exit`] skips Drop. Flush first, or use [`exit`] when the logger came from [`init_logger`].
 /// Release any lock on the configured console stream before flushing, shutting down, or dropping
 /// the guard. The caller waits for the worker to acquire that lock.
 #[derive(Debug)]
@@ -153,8 +152,8 @@ impl Drop for LoggerGuard {
 }
 
 impl LoggerGuard {
-    /// Returns the total of events discarded by each output because its queue was full or its worker had
-    /// stopped; an event dropped by both outputs counts twice.
+    /// Counts drops per output when a queue is full or its worker has stopped.
+    /// An event dropped by both outputs counts twice.
     pub fn dropped_count(&self) -> u64 {
         self.workers.iter().map(LoggerWorkerGuard::dropped_count).sum()
     }
@@ -171,8 +170,7 @@ impl LoggerGuard {
 
     /// # Errors
     ///
-    /// Fails at the first worker thread that panicked; the remaining workers are still shut down when the
-    /// guard drops.
+    /// Reports the first worker panic. Drop still shuts down the remaining workers.
     pub fn shutdown(mut self) -> anyhow::Result<()> {
         self.workers.iter_mut().try_for_each(LoggerWorkerGuard::shutdown)
     }
@@ -181,7 +179,7 @@ impl LoggerGuard {
 /// Spawns the workers. Per-layer filters require a subscriber built on [`Registry`].
 /// To also install the `log` bridge, install the subscriber with
 /// [`SubscriberInitExt::try_init`](tracing_subscriber::util::SubscriberInitExt::try_init).
-/// [`LoggerInitOptions::panic_hook`] is ignored; call [`install_panic_hook`] if needed.
+/// Ignores [`LoggerInitOptions::panic_hook`]. Call [`install_panic_hook`] separately if needed.
 ///
 /// # Errors
 ///
@@ -262,14 +260,18 @@ where
     Ok((layers.boxed(), logger_guard))
 }
 
-/// Installs a global subscriber with [`build_logger`]'s layer, the `log` bridge, and, unless disabled,
-/// [`install_panic_hook`].
+/// Installs [`build_logger`]'s layer globally, bridges `log`, and calls [`install_panic_hook`] by default.
+/// Dropping the guard stops the workers but leaves these process-wide registrations in place.
 ///
 /// # Errors
 ///
 /// An active subscriber other than [`NoSubscriber`] on the calling thread causes failure before
 /// startup. An existing `log` logger can cause registration to fail after files are created.
 /// If setting the global subscriber fails, the newly installed `log` bridge remains active.
+///
+/// # Panics
+///
+/// Installing the panic hook panics if the calling thread is already panicking.
 pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
     // `tracing::dispatcher::has_been_set` also turns true after any scoped default has ended.
     if dispatcher::get_default(|dispatch| !dispatch.is::<NoSubscriber>()) {
@@ -303,16 +305,13 @@ pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
     Ok(logger_guard)
 }
 
-/// Waits for the workers started by [`init_logger`] to process earlier messages and flush their sinks,
-/// like [`LoggerGuard::flush`], including its console lock caveat. Does nothing before [`init_logger`]
-/// succeeds; [`build_logger`] users flush through their guard.
+/// Flushes all outputs registered by [`init_logger`]. Release console locks first (see [`LoggerGuard`]).
+/// Does nothing before registration. For [`build_logger`], use [`LoggerGuard::flush`].
 ///
 /// # Errors
 ///
-/// Returns the first error after trying every worker; a worker fails if it panicked or its guard has
-/// shut it down.
+/// Reports the first stopped or panicked worker after trying every output. Sink I/O errors are discarded.
 pub fn flush() -> anyhow::Result<()> {
-    // A stopped console worker must not keep the file worker from flushing.
     GLOBAL_WORKERS.get().map_or(Ok(()), |senders| {
         senders.iter().map(flush_worker).fold(Ok(()), anyhow::Result::and)
     })
@@ -324,9 +323,13 @@ pub fn exit(code: i32) -> ! {
     process::exit(code)
 }
 
-/// Chains a panic hook that emits each panic as an error event with target `panic`, then runs the
-/// previous hook. Panics on the logger's own worker threads are not emitted. Use it when stderr is not
-/// captured, such as under a service manager.
+/// Emits an error event with target `panic` before running the previous hook.
+/// Each installation adds another hook. Logger workers suppress their own events to avoid deadlock.
+/// The hook queues the event without flushing it.
+///
+/// # Panics
+///
+/// Panics if the calling thread is already panicking.
 pub fn install_panic_hook() {
     let previous_hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -356,7 +359,6 @@ fn resolve_ansi(mode: LoggerAnsiMode, stream: LoggerConsoleStream) -> bool {
     }
 }
 
-/// Consoles other than Windows Terminal keep escape sequences as text until a program turns this on.
 #[cfg(windows)]
 fn enable_virtual_terminal() -> bool {
     nu_ansi_term::enable_ansi_support().is_ok()

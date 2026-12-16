@@ -258,7 +258,7 @@ mod tests {
         sink.flush();
 
         sink.write_event(b"new\0fourth\n");
-        sink.write_event(b"x\0fifth\n");
+        sink.write_event(b"x\0fifth\0tail\n");
         sink.flush();
 
         let new_target = (&base_dir / "new.log").read_to_string_sync()?;
@@ -268,7 +268,7 @@ mod tests {
         base_dir.remove_dir_all_sync()?;
 
         assert_eq!(new_target, "fourth\n");
-        assert_eq!(routed, "first\nthird\nfifth\n");
+        assert_eq!(routed, "first\nthird\nfifth\0tail\n");
         assert_eq!(fallback, "second\n");
         assert_eq!(notice, "notice\n");
 
@@ -279,6 +279,7 @@ mod tests {
     fn target_filename_sanitizes_and_preserves_module_hierarchy() {
         for (target, name) in [
             ("app::endpoint::status", "app/endpoint/status.log"),
+            ("..app-v1.2..::::api_2", "app-v1.2/api_2.log"),
             ("../bad::target?", "_bad/target_.log"),
             // Windows separators and drive prefixes must stay inside the segment.
             ("..\\x::C:", "_x/C_.log"),
