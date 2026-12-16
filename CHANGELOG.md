@@ -1,5 +1,42 @@
 # Changelog
 
+## v1.5.0
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.4.1...v1.5.0)
+
+### 🚀 Enhancements
+
+- **lint:** Require each publishable crate to ship the workspace LICENSE ([d1d3e82](https://github.com/kikiutils/rust/commit/d1d3e82))
+
+### 🩹 Fixes
+
+- Verify publish before pushing release and fail on unreadable publish-age ([f3efd3c](https://github.com/kikiutils/rust/commit/f3efd3c))
+- **release:** Stage a tracked Cargo.lock with the version bump ([c2a6d5e](https://github.com/kikiutils/rust/commit/c2a6d5e))
+- **upgrade-dependencies:** Respect rust-version and keep prerelease requirements ([a3ba3e6](https://github.com/kikiutils/rust/commit/a3ba3e6))
+- **task:** Keep the shutdown_on_signal grace period from cancelling a reopened root ([e9ace56](https://github.com/kikiutils/rust/commit/e9ace56))
+- **logger:** Resolve the file log directory once so a working-directory change does not split logs ([17f852f](https://github.com/kikiutils/rust/commit/17f852f))
+
+### 📖 Documentation
+
+- Note the Block queue deadlock, relative base_dir resolution and task token cancellation ([30b1068](https://github.com/kikiutils/rust/commit/30b1068))
+
+### 🏡 Chore
+
+- Upgrade deps ([34251b3](https://github.com/kikiutils/rust/commit/34251b3))
+- Update coverage and coverage-generate alias ([7357524](https://github.com/kikiutils/rust/commit/7357524))
+- Upgrade deps ([60c6bbf](https://github.com/kikiutils/rust/commit/60c6bbf))
+- Tighten logger and task manager docs and tests ([6239ad3](https://github.com/kikiutils/rust/commit/6239ad3))
+- Upgrade deps ([c0c40d8](https://github.com/kikiutils/rust/commit/c0c40d8))
+- Upgrade deps ([c2d3119](https://github.com/kikiutils/rust/commit/c2d3119))
+
+### 🤖 CI
+
+- Upload coverage as Codecov JSON instead of LCOV ([306cc53](https://github.com/kikiutils/rust/commit/306cc53))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.4.1
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.4.0...v1.4.1)
