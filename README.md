@@ -16,19 +16,10 @@ Feature-gated utilities for Rust services: a `tracing` logger with background wr
 cargo add kikiutils
 ```
 
+<!-- Drop this section if the crate has no optional features. -->
 ## Features
 
-No features are enabled by default.
-
-| Feature | Enables |
-| --- | --- |
-| `full` | Every feature below |
-| `atomic-enum-cell` | `AtomicEnumCell`, an atomic cell for `u8`-backed enums |
-| `env` | `required` and `required_parse` for environment variables that must be set and non-empty |
-| `global-allocator` | A platform-specific `GlobalAllocator` for use with `#[global_allocator]` |
-| `logger` | A `tracing` layer with background console output and per-target file output |
-| `signal` | `wait_for_shutdown_signal` for the platform's shutdown signals |
-| `task` | `TaskManager`, which tracks Tokio tasks and cancels their tokens on shutdown |
+No features are enabled by default; `full` enables all of them.
 
 ## License
 
