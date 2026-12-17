@@ -3,7 +3,11 @@ use std::{
     env,
     ffi::OsString,
     fmt,
-    num::NonZeroUsize,
+    num::{
+        NonZeroU64,
+        NonZeroUsize,
+    },
+    str::FromStr,
 };
 
 use anyhow::{
@@ -15,6 +19,10 @@ use pathkit::Path;
 const DEFAULT_QUEUE_CAPACITY: NonZeroUsize = NonZeroUsize::new(8192).expect("default queue capacity must be non-zero");
 
 const DEFAULT_FILTER: &str = "info";
+const DEFAULT_MAX_BACKUPS: usize = 4;
+const DEFAULT_MAX_FILE_BYTES: NonZeroU64 =
+    NonZeroU64::new(10 * 1024 * 1024).expect("default max file bytes must be non-zero");
+
 const ENV_LOG_FILTER: &str = "RUST_LOG";
 const ENV_LOGGER_CONSOLE_ANSI: &str = "LOGGER_CONSOLE_ANSI";
 const ENV_LOGGER_CONSOLE_ENABLED: &str = "LOGGER_CONSOLE_ENABLED";
@@ -24,6 +32,8 @@ const ENV_LOGGER_CONSOLE_TARGET: &str = "LOGGER_CONSOLE_TARGET";
 const ENV_LOGGER_FILE_DIR: &str = "LOGGER_FILE_DIR";
 const ENV_LOGGER_FILE_ENABLED: &str = "LOGGER_FILE_ENABLED";
 const ENV_LOGGER_FILE_FILTER: &str = "LOGGER_FILE_FILTER";
+const ENV_LOGGER_FILE_MAX_BACKUPS: &str = "LOGGER_FILE_MAX_BACKUPS";
+const ENV_LOGGER_FILE_MAX_BYTES: &str = "LOGGER_FILE_MAX_BYTES";
 const ENV_LOGGER_FILE_MAX_TARGETS: &str = "LOGGER_FILE_MAX_TARGETS";
 const ENV_LOGGER_PANIC_HOOK: &str = "LOGGER_PANIC_HOOK";
 const ENV_LOGGER_QUEUE_CAPACITY: &str = "LOGGER_QUEUE_CAPACITY";
@@ -129,6 +139,19 @@ pub struct LoggerFileOutputOptions {
     pub base_dir: Path,
     /// Directives for [`EnvFilter`](tracing_subscriber::EnvFilter).
     pub filter: String,
+    /// Rotated backups kept per log file, 4 by default. Zero keeps only the active file.
+    pub max_backups: usize,
+    /// Size at which a log file, including `_fallback.log`, rotates before its next line,
+    /// 10 MiB by default. `None` disables rotation. A file can exceed it by one line.
+    ///
+    /// Rotation renames `{name}.log` to `{name}.log.{UTC %Y%m%dT%H%M%S.%6fZ}` while it stays open,
+    /// reopens `{name}.log`, and tries to delete that file's oldest backups beyond
+    /// [`max_backups`](Self::max_backups). If listing the directory, flushing, renaming, or
+    /// reopening fails, the worker keeps appending to the current file and retries after another
+    /// `max_file_bytes`. On Windows, another process holding the file without delete sharing makes
+    /// the rename fail.
+    /// Rotation assumes this worker is the only writer in `base_dir`.
+    pub max_file_bytes: Option<NonZeroU64>,
     /// Maximum distinct routing prefixes admitted during the worker's lifetime, unlimited by default.
     /// Aliases and failed opens each count. Once full, new prefixes go directly to `_fallback.log`
     /// without being cached. Zero sends every event there.
@@ -140,11 +163,17 @@ impl LoggerFileOutputOptions {
         Self {
             base_dir: base_dir.into(),
             filter: DEFAULT_FILTER.to_owned(),
+            max_backups: DEFAULT_MAX_BACKUPS,
+            max_file_bytes: Some(DEFAULT_MAX_FILE_BYTES),
             max_targets: None,
         }
     }
 
     setter!(with_filter, filter: impl Into<String> => filter.into());
+
+    setter!(with_max_backups, max_backups: usize);
+
+    setter!(with_max_file_bytes, max_file_bytes: Option<NonZeroU64>);
 
     setter!(with_max_targets, max_targets: usize => Some(max_targets));
 }
@@ -227,14 +256,15 @@ impl LoggerInitOptions {
     }
 
     /// Reads `RUST_LOG`, `LOGGER_CONSOLE_{ANSI,ENABLED,FILTER,STREAM,TARGET}`,
-    /// `LOGGER_FILE_{DIR,ENABLED,FILTER,MAX_TARGETS}`, `LOGGER_PANIC_HOOK`,
+    /// `LOGGER_FILE_{DIR,ENABLED,FILTER,MAX_BACKUPS,MAX_BYTES,MAX_TARGETS}`, `LOGGER_PANIC_HOOK`,
     /// `LOGGER_QUEUE_{CAPACITY,FULL_POLICY}`, and `LOGGER_TIMESTAMP_{OFFSET,TIME_ZONE}`.
     /// Booleans accept `1/true/yes/y/on` and `0/false/no/n/off`. `ANSI` also accepts
     /// `auto/always/never`, `STREAM` accepts `stdout/stderr`, `FULL_POLICY` accepts
     /// `block/drop_newest`, and `TIME_ZONE` accepts `local/utc`.
     ///
-    /// Blank values count as unset. Non-Unicode values do too, except that file logging rejects a
-    /// non-Unicode `LOGGER_FILE_MAX_TARGETS`. Only boolean and enum options ignore ASCII case.
+    /// Blank values count as unset. Non-Unicode values do too, except that file logging rejects
+    /// non-Unicode `LOGGER_FILE_MAX_*` values. Only boolean and enum options ignore ASCII case.
+    /// `LOGGER_FILE_MAX_BYTES=0` disables rotation.
     /// Setting `LOGGER_FILE_DIR` enables file output unless explicitly disabled.
     /// Output-specific filters override `RUST_LOG`, which defaults to `info`.
     /// Filter validation is deferred until [`build_logger`](super::build_logger).
@@ -287,7 +317,13 @@ impl LoggerInitOptions {
                 filter: env
                     .value(ENV_LOGGER_FILE_FILTER)
                     .unwrap_or_else(|| default_filter.into_owned()),
-                max_targets: env.optional_usize(ENV_LOGGER_FILE_MAX_TARGETS)?,
+                max_backups: env
+                    .optional_number(ENV_LOGGER_FILE_MAX_BACKUPS)?
+                    .unwrap_or(DEFAULT_MAX_BACKUPS),
+                max_file_bytes: env
+                    .optional_number(ENV_LOGGER_FILE_MAX_BYTES)?
+                    .map_or(Some(DEFAULT_MAX_FILE_BYTES), NonZeroU64::new),
+                max_targets: env.optional_number(ENV_LOGGER_FILE_MAX_TARGETS)?,
             })
         } else {
             None
@@ -345,7 +381,7 @@ impl<F: Fn(&str) -> Option<OsString>> EnvReader<F> {
         self.parse(key, "a boolean value", default, parse_bool)
     }
 
-    fn optional_usize(&self, key: &str) -> anyhow::Result<Option<usize>> {
+    fn optional_number<T: FromStr>(&self, key: &str) -> anyhow::Result<Option<T>> {
         let raw = (self.0)(key).unwrap_or_default();
         let value = raw
             .to_str()
@@ -611,6 +647,32 @@ mod tests {
     }
 
     #[test]
+    fn from_env_parses_file_rotation() -> anyhow::Result<()> {
+        for (bytes, backups, expected) in [
+            ("", "", (Some(DEFAULT_MAX_FILE_BYTES.get()), DEFAULT_MAX_BACKUPS)),
+            (" 1024 ", "0", (Some(1024), 0)),
+            ("0", "7", (None, 7)),
+            ("18446744073709551615", "", (Some(u64::MAX), DEFAULT_MAX_BACKUPS)),
+        ] {
+            let options = from_pairs(&[
+                (ENV_LOGGER_FILE_DIR, "env-logs"),
+                (ENV_LOGGER_FILE_MAX_BYTES, bytes),
+                (ENV_LOGGER_FILE_MAX_BACKUPS, backups),
+            ])?;
+
+            assert_eq!(
+                options
+                    .file_output
+                    .map(|file| (file.max_file_bytes.map(NonZeroU64::get), file.max_backups)),
+                Some(expected),
+                "{bytes:?} {backups:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
     fn from_env_rejects_invalid_values() {
         let missing_dir = from_pairs(&[(ENV_LOGGER_FILE_ENABLED, "true")]).unwrap_err();
         assert_eq!(
@@ -623,6 +685,13 @@ mod tests {
         for (key, value, expected) in [
             (ENV_LOGGER_FILE_MAX_TARGETS, "-1", "a non-negative integer"),
             (ENV_LOGGER_FILE_MAX_TARGETS, &overflow, "a non-negative integer"),
+            (ENV_LOGGER_FILE_MAX_BYTES, "-1", "a non-negative integer"),
+            (
+                ENV_LOGGER_FILE_MAX_BYTES,
+                "18446744073709551616",
+                "a non-negative integer",
+            ),
+            (ENV_LOGGER_FILE_MAX_BACKUPS, "1.5", "a non-negative integer"),
             (ENV_LOGGER_CONSOLE_STREAM, "stdin", "one of stdout, stderr"),
             (ENV_LOGGER_CONSOLE_ENABLED, "maybe", "a boolean value"),
             (ENV_LOGGER_PANIC_HOOK, "maybe", "a boolean value"),
