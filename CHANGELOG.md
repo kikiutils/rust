@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.6.0
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.5.0...v1.6.0)
+
+### 🚀 Enhancements
+
+- **logger:** Rotate file logs by size ([71f3243](https://github.com/kikiutils/rust/commit/71f3243))
+
+### 📖 Documentation
+
+- **readme:** Reduce the features section to one line and drop the codecov badge token ([a3a1a61](https://github.com/kikiutils/rust/commit/a3a1a61))
+
+### 🏡 Chore
+
+- Upgrade deps ([a0517b1](https://github.com/kikiutils/rust/commit/a0517b1))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.5.0
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.4.1...v1.5.0)
