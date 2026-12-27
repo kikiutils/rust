@@ -1,5 +1,40 @@
 # Changelog
 
+## v1.7.0
+
+[compare changes](https://github.com/kikiutils/rust/compare/v1.6.0...v1.7.0)
+
+### 🚀 Enhancements
+
+- **lint:** Add -p to limit Rust checks and fixes to given crates ([9c43a76](https://github.com/kikiutils/rust/commit/9c43a76))
+
+### 🩹 Fixes
+
+- **scripts:** Type Requirement.rustVersion for exactOptionalPropertyTypes ([79fc120](https://github.com/kikiutils/rust/commit/79fc120))
+- **lint:** Skip the LICENSE check when no crate is publishable ([aab9856](https://github.com/kikiutils/rust/commit/aab9856))
+
+### 💅 Refactors
+
+- **logger:** Call sink and worker functions through their modules ([a6ec821](https://github.com/kikiutils/rust/commit/a6ec821))
+
+### 🏡 Chore
+
+- **cargo:** Note which features full leaves out ([dc8bbb1](https://github.com/kikiutils/rust/commit/dc8bbb1))
+- Upgrade deps ([83eb090](https://github.com/kikiutils/rust/commit/83eb090))
+- **scripts:** Bump Mordant to oven-sh/bun@e48351a ([ea4a061](https://github.com/kikiutils/rust/commit/ea4a061))
+- Upgrade deps ([3c30d7d](https://github.com/kikiutils/rust/commit/3c30d7d))
+- Upgrade deps ([ef890c2](https://github.com/kikiutils/rust/commit/ef890c2))
+- Update `mordantRev` ([aafcb29](https://github.com/kikiutils/rust/commit/aafcb29))
+
+### ✅ Tests
+
+- **atomic:** Derive TestState conversions with num_enum ([f8e0c45](https://github.com/kikiutils/rust/commit/f8e0c45))
+- Apply dylint assertion and API spelling fixes ([aabdf9d](https://github.com/kikiutils/rust/commit/aabdf9d))
+
+### ❤️ Contributors
+
+- Kiki-kanri
+
 ## v1.6.0
 
 [compare changes](https://github.com/kikiutils/rust/compare/v1.5.0...v1.6.0)
