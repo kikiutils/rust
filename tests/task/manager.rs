@@ -12,7 +12,6 @@ use std::{
 };
 
 use kikiutils::task::manager::TaskManager;
-use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,7 +31,7 @@ async fn wait_returns_once_every_task_finished() {
     assert!(wait.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
 
     release.cancel();
-    timeout(COMPLETION_TIMEOUT, wait).await.unwrap();
+    tokio::time::timeout(COMPLETION_TIMEOUT, wait).await.unwrap();
 
     assert!(manager.is_empty());
 }
@@ -54,7 +53,9 @@ async fn shutdown_cancels_tokens_and_waits_for_tasks_spawned_during_shutdown() {
         });
     });
 
-    timeout(COMPLETION_TIMEOUT, manager.shutdown()).await.unwrap();
+    tokio::time::timeout(COMPLETION_TIMEOUT, manager.shutdown())
+        .await
+        .unwrap();
 
     assert!(child_cancelled.is_cancelled());
     assert!(manager.is_empty());
@@ -115,7 +116,7 @@ async fn clones_share_tasks_and_tokens() {
 
     assert_eq!(manager.len(), 1);
     manager.cancel();
-    timeout(COMPLETION_TIMEOUT, task).await.unwrap().unwrap();
+    tokio::time::timeout(COMPLETION_TIMEOUT, task).await.unwrap().unwrap();
     assert!(clone.is_empty());
 }
 
@@ -156,13 +157,17 @@ async fn critical_task_cancels_the_manager_on_return_panic_or_abort() {
     let other_task = manager.spawn_with_token(async |cancel_token| cancel_token.cancelled().await);
     manager.spawn_critical(async |_| ());
 
-    timeout(COMPLETION_TIMEOUT, other_task).await.unwrap().unwrap();
+    tokio::time::timeout(COMPLETION_TIMEOUT, other_task)
+        .await
+        .unwrap()
+        .unwrap();
+
     assert!(manager.is_cancelled());
 
     manager.reopen();
     let critical = manager.spawn_critical(async |_| panic!("critical task failed"));
     assert!(
-        timeout(COMPLETION_TIMEOUT, critical)
+        tokio::time::timeout(COMPLETION_TIMEOUT, critical)
             .await
             .unwrap()
             .unwrap_err()

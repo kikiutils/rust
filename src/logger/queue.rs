@@ -108,7 +108,7 @@ mod tests {
         let mut first = queue.make_writer();
         first.write_all(b"first")?;
         first.flush()?;
-        assert!(matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        std::assert_matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
         first.write_all(b"\n")?;
         drop(first);
         queue.make_writer().write_all(b"second\n")?;
@@ -120,7 +120,7 @@ mod tests {
         };
 
         assert_eq!(bytes, b"first\n");
-        assert!(matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        std::assert_matches!(receiver.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
 
         drop(receiver);
         queue.make_writer().write_all(b"after disconnect\n")?;

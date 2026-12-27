@@ -21,7 +21,6 @@ use kikiutils::{
         TaskManager,
     },
 };
-use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,7 +47,10 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     // The first poll registers the handlers, so the signal below cannot terminate the process.
     poll_pending(wait.as_mut()).await;
     manager.cancel();
-    assert_eq!(timeout(COMPLETION_TIMEOUT, wait).await.unwrap().unwrap(), None);
+    assert_eq!(
+        tokio::time::timeout(COMPLETION_TIMEOUT, wait).await.unwrap().unwrap(),
+        None
+    );
 
     for (arg, expected, label) in [
         ("-TERM", ShutdownSignal::Terminate, "SIGTERM"),
@@ -58,7 +60,12 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
         let mut wait = pin!(manager.cancel_on_shutdown_signal());
         poll_pending(wait.as_mut()).await;
         send_signal(arg);
-        let signal = timeout(COMPLETION_TIMEOUT, wait).await.unwrap().unwrap().unwrap();
+        let signal = tokio::time::timeout(COMPLETION_TIMEOUT, wait)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
         assert_eq!(signal, expected);
         assert_eq!(signal.to_string(), label);
         assert!(manager.is_cancelled());
@@ -69,7 +76,11 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     let mut shutdown = pin!(manager.shutdown_on_signal(COMPLETION_TIMEOUT));
     poll_pending(shutdown.as_mut()).await;
     manager.cancel();
-    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    let outcome = tokio::time::timeout(COMPLETION_TIMEOUT, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+
     assert_eq!(outcome, ShutdownOutcome::Completed);
     assert!(manager.is_empty());
 
@@ -79,14 +90,18 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     poll_pending(shutdown.as_mut()).await;
     manager.cancel();
     manager.reopen();
-    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    let outcome = tokio::time::timeout(COMPLETION_TIMEOUT, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+
     assert_eq!(outcome, ShutdownOutcome::Completed);
     assert!(!manager.is_cancelled());
 
     let manager = TaskManager::new();
     let stuck = manager.spawn(std::future::pending::<()>());
     manager.cancel();
-    let outcome = timeout(
+    let outcome = tokio::time::timeout(
         COMPLETION_TIMEOUT,
         manager.shutdown_on_signal(Duration::from_millis(20)),
     )
@@ -112,9 +127,16 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     manager.cancel();
     let mut shutdown = pin!(manager.shutdown_on_signal(COMPLETION_TIMEOUT));
     poll_pending(shutdown.as_mut()).await;
-    timeout(COMPLETION_TIMEOUT, listening_token.cancelled()).await.unwrap();
+    tokio::time::timeout(COMPLETION_TIMEOUT, listening_token.cancelled())
+        .await
+        .unwrap();
+
     send_signal("-TERM");
-    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    let outcome = tokio::time::timeout(COMPLETION_TIMEOUT, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+
     assert_eq!(outcome, ShutdownOutcome::Completed);
 
     // Without a signal starting the shutdown, the second signal ends the wait at once.
@@ -128,14 +150,21 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     poll_pending(shutdown.as_mut()).await;
     send_signal("-TERM");
     assert_eq!(
-        timeout(COMPLETION_TIMEOUT, witness).await.unwrap().unwrap(),
+        tokio::time::timeout(COMPLETION_TIMEOUT, witness)
+            .await
+            .unwrap()
+            .unwrap(),
         ShutdownSignal::Terminate
     );
 
     // The poll that sees the first signal also registers the listener for the second one.
     poll_pending(shutdown.as_mut()).await;
     send_signal("-TERM");
-    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    let outcome = tokio::time::timeout(COMPLETION_TIMEOUT, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+
     assert_eq!(outcome, ShutdownOutcome::Forced(ShutdownSignal::Terminate));
     stuck.abort();
 
@@ -145,7 +174,7 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     let mut shutdown = pin!(manager.shutdown_on_signal(Duration::from_secs(60)));
     poll_pending(shutdown.as_mut()).await;
     send_signal("-TERM");
-    timeout(COMPLETION_TIMEOUT, async {
+    tokio::time::timeout(COMPLETION_TIMEOUT, async {
         while !manager.is_cancelled() {
             poll_pending(shutdown.as_mut()).await;
             tokio::task::yield_now().await;
@@ -155,7 +184,11 @@ async fn shutdown_signal_waits_end_on_cancel_or_signal() {
     .unwrap();
 
     send_signal("-TERM");
-    let outcome = timeout(COMPLETION_TIMEOUT, shutdown).await.unwrap().unwrap();
+    let outcome = tokio::time::timeout(COMPLETION_TIMEOUT, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+
     assert_eq!(outcome, ShutdownOutcome::Forced(ShutdownSignal::Terminate));
     stuck.abort();
 }
