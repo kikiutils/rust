@@ -70,7 +70,7 @@ impl LogSink for BufWriter<EitherWriter<io::Stdout, io::Stderr>> {
     }
 }
 
-pub(super) fn console_sink(stream: LoggerConsoleStream) -> impl LogSink {
+pub(super) fn console(stream: LoggerConsoleStream) -> impl LogSink {
     let writer = match stream {
         LoggerConsoleStream::Stdout => EitherWriter::A(io::stdout()),
         LoggerConsoleStream::Stderr => EitherWriter::B(io::stderr()),

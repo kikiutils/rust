@@ -53,7 +53,7 @@ impl LoggerWorkerGuard {
     }
 
     pub(super) fn flush(&self) -> anyhow::Result<()> {
-        flush_worker(&self.sender)
+        flush(&self.sender)
     }
 
     pub(super) fn sender(&self) -> &std::sync::mpsc::SyncSender<LoggerCommand> {
@@ -105,7 +105,7 @@ impl DroppedNotifier<'_> {
     }
 }
 
-pub(super) fn spawn_worker(
+pub(super) fn spawn(
     name: &str,
     mut sink: impl LogSink,
     options: LoggerQueueOptions,
@@ -133,7 +133,7 @@ pub(super) fn spawn_worker(
     ))
 }
 
-pub(super) fn flush_worker(sender: &std::sync::mpsc::SyncSender<LoggerCommand>) -> anyhow::Result<()> {
+pub(super) fn flush(sender: &std::sync::mpsc::SyncSender<LoggerCommand>) -> anyhow::Result<()> {
     let (ack_sender, ack_receiver) = std::sync::mpsc::sync_channel(0);
     sender
         .send(LoggerCommand::Flush(ack_sender))

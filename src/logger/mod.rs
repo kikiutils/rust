@@ -68,14 +68,9 @@ use self::{
     sink::{
         FileSink,
         TARGET_SEPARATOR,
-        console_sink,
     },
     timer::LoggerTimer,
-    worker::{
-        LoggerWorkerGuard,
-        flush_worker,
-        spawn_worker,
-    },
+    worker::LoggerWorkerGuard,
 };
 
 type BoxedLayer<S> = Box<dyn Layer<S> + Send + Sync + 'static>;
@@ -220,9 +215,9 @@ where
     let timer = LoggerTimer::new(options.timestamp);
     let mut layers = Vec::<BoxedLayer<S>>::new();
     if let Some((console_options, filter)) = console {
-        let (writer, worker) = spawn_worker(
+        let (writer, worker) = worker::spawn(
             "kikiutils-logger-console",
-            console_sink(console_options.stream),
+            sink::console(console_options.stream),
             options.queue,
             timer.clone(),
         )?;
@@ -243,7 +238,7 @@ where
     if let Some((file_options, filter)) = file {
         let sink = FileSink::new(&file_options).context("failed to initialize file log writer")?;
 
-        let (writer, worker) = spawn_worker("kikiutils-logger-file", sink, options.queue, timer.clone())?;
+        let (writer, worker) = worker::spawn("kikiutils-logger-file", sink, options.queue, timer.clone())?;
         logger_guard.workers.push(worker);
         layers.push(
             tracing_subscriber::fmt::layer()
@@ -312,7 +307,7 @@ pub fn init_logger(options: LoggerInitOptions) -> anyhow::Result<LoggerGuard> {
 /// Reports the first stopped or panicked worker after trying every output. Sink I/O errors are discarded.
 pub fn flush() -> anyhow::Result<()> {
     GLOBAL_WORKERS.get().map_or(Ok(()), |senders| {
-        senders.iter().map(flush_worker).fold(Ok(()), anyhow::Result::and)
+        senders.iter().map(worker::flush).fold(Ok(()), anyhow::Result::and)
     })
 }
 
