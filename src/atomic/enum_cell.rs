@@ -115,39 +115,22 @@ impl<T: Copy + Into<u8> + TryFrom<u8>> AtomicEnumCell<T> {
 
 #[cfg(test)]
 mod tests {
+    use num_enum::{
+        IntoPrimitive,
+        TryFromPrimitive,
+    };
+
     use super::{
         AtomicEnumCell,
         TransitionError,
     };
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[repr(u8)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoPrimitive, TryFromPrimitive)]
     enum TestState {
         Init,
         Ready,
         Done,
-    }
-
-    impl From<TestState> for u8 {
-        fn from(value: TestState) -> Self {
-            match value {
-                TestState::Init => 0,
-                TestState::Ready => 1,
-                TestState::Done => 2,
-            }
-        }
-    }
-
-    impl TryFrom<u8> for TestState {
-        type Error = ();
-
-        fn try_from(value: u8) -> anyhow::Result<Self, Self::Error> {
-            match value {
-                0 => Ok(Self::Init),
-                1 => Ok(Self::Ready),
-                2 => Ok(Self::Done),
-                _ => Err(()),
-            }
-        }
     }
 
     #[test]
