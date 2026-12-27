@@ -31,7 +31,7 @@ export interface AptRepository {
 interface InstallPackagesOptions {
     /** Recommended packages are left out unless asked for: they pull in what the host does not need. */
     recommends?: boolean;
-    reinstall?: boolean;
+    reinstall?: boolean | undefined;
 }
 
 interface PurgeOptions {
@@ -87,7 +87,7 @@ export async function hasAptCandidate(name: string) {
 }
 
 /** Installs those of `names` that are not, updating the index first only then; returns them. */
-export async function installMissingPackages(names: readonly string[], options?: Omit<InstallPackagesOptions, 'reinstall'>) {
+export async function installMissingPackages(names: readonly string[], options?: Pick<InstallPackagesOptions, 'recommends'>) {
     const installed = await listInstalledPackages();
     const missing = names.filter((name) => !installed.has(name));
     if (missing.length > 0) {
